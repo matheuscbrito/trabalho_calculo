@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { ExamSummary, SliceData } from '../lib/types'
 import { fmt, GRAD_LUT } from '../lib/ui'
+import { partials, type Probe } from './CalcCard'
 
 interface Props {
   summary: ExamSummary
@@ -10,13 +11,17 @@ interface Props {
   layers: { mask: boolean; gt: boolean }
   cLevel: number
   onWheel: (delta: number) => void
+  probe: Probe | null
+  pinned: boolean
+  onProbe: (p: Probe, click: boolean) => void
 }
 
 // Janela de pulmão: nível −600 HU, largura 1500 HU
 const W_LO = -1350
 const W_HI = 150
+const R_BOX = 2 // a vizinhança 5×5 mostrada no card "Cálculo ao vivo"
 
-export default function Viewer({ summary, data, sliceIndex, step, layers, cLevel, onWheel }: Props) {
+export default function Viewer({ summary, data, sliceIndex, step, layers, cLevel, onWheel, probe, pinned, onProbe }: Props) {
   const gray = useRef<HTMLCanvasElement>(null)
   const grad = useRef<HTMLCanvasElement>(null)
   const level = useRef<HTMLCanvasElement>(null)
@@ -113,14 +118,50 @@ export default function Viewer({ summary, data, sliceIndex, step, layers, cLevel
   const showMask = step >= 3 && layers.mask
   const showGt = step >= 3 && layers.gt
 
+  // Sonda: o pixel cujo cálculo aparece no card "Cálculo ao vivo"
+  const pixelAt = (e: React.MouseEvent<HTMLDivElement>): Probe => {
+    const r = e.currentTarget.getBoundingClientRect()
+    return {
+      x: Math.max(1, Math.min(cols - 2, Math.floor(((e.clientX - r.left) / r.width) * cols))),
+      y: Math.max(1, Math.min(rows - 2, Math.floor(((e.clientY - r.top) / r.height) * rows))),
+    }
+  }
+  const showProbe = probe && step <= 2
+  const p = data && probe ? partials(data, summary, probe) : null
+  const ARROW = 26 // comprimento da seta ∇f, em pixels da imagem
+  const ux = p && p.g > 1 ? p.fx / p.g : 0
+  const uy = p && p.g > 1 ? p.fy / p.g : 0
+
   return (
-    <div className="viewer" ref={root}>
+    <div className="viewer" ref={root} style={{ cursor: step <= 2 ? 'crosshair' : undefined }}
+      onPointerMove={(e) => { if (step <= 2) onProbe(pixelAt(e), false) }}
+      onClick={(e) => { if (step <= 2) onProbe(pixelAt(e), true) }}>
       <canvas ref={gray} width={cols} height={rows} style={{ opacity: showGrad ? 0 : 1 }} />
       <canvas ref={grad} width={cols} height={rows} style={{ opacity: showGrad ? 1 : 0 }} />
       <canvas ref={level} width={cols} height={rows}
         style={{ opacity: showLevel ? 1 : 0, filter: 'drop-shadow(0 0 3px rgba(51,140,237,0.9))' }} />
       <canvas ref={mask} width={cols} height={rows} style={{ opacity: showMask ? 1 : 0 }} />
       <canvas ref={gt} width={cols} height={rows} style={{ opacity: showGt ? 1 : 0 }} />
+      {showProbe && (
+        <svg className="probe" viewBox={`0 0 ${cols} ${rows}`} preserveAspectRatio="none">
+          <defs>
+            <marker id="probe-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+              <path d="M0 0L10 5L0 10z" fill="#ffd166" />
+            </marker>
+          </defs>
+          {step >= 1 && p && p.g > 1 && (
+            <line x1={probe.x + 0.5} y1={probe.y + 0.5} x2={probe.x + 0.5 + ux * ARROW} y2={probe.y + 0.5 + uy * ARROW}
+              stroke="#ffd166" strokeWidth={2.2} markerEnd="url(#probe-arrow)" />
+          )}
+          {step === 2 && p && p.g > 1 && (
+            <line x1={probe.x + 0.5 + uy * 22} y1={probe.y + 0.5 - ux * 22} x2={probe.x + 0.5 - uy * 22} y2={probe.y + 0.5 + ux * 22}
+              stroke="#ffd166" strokeWidth={1.6} strokeDasharray="3 3" />
+          )}
+          <rect x={probe.x - R_BOX} y={probe.y - R_BOX} width={2 * R_BOX + 1} height={2 * R_BOX + 1}
+            fill="none" stroke="#fff" strokeWidth={1.2} opacity={pinned ? 1 : 0.75} />
+          <circle cx={probe.x + 0.5} cy={probe.y + 0.5} r={1.6} fill={pinned ? '#ffd166' : '#fff'} />
+        </svg>
+      )}
       <div className="hud">
         <span>Fatia {sliceIndex + 1} / {summary.zs.length}</span>
         <span>z = {fmt(summary.zs[sliceIndex] ?? 0, 1)} mm</span>
