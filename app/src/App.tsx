@@ -1,28 +1,26 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import CalcCard, { type Probe } from './components/CalcCard'
-import ContextCard from './components/ContextCard'
-import ModeSwitch from './components/ModeSwitch'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { CalcAjuste, CalcCurva, CalcGradiente, CalcVolume, NeighborGrid, type Probe } from './components/CalcCard'
 import ProfileChart from './components/ProfileChart'
 import Stack3D from './components/Stack3D'
-import StepPanel from './components/StepPanel'
+import ThresholdChart from './components/ThresholdChart'
+import Tex from './components/Tex'
 import Viewer from './components/Viewer'
 import VolumeCard from './components/VolumeCard'
 import { DATA_URL } from './lib/data'
 import type { ExamFiles } from './lib/dicom'
-import type { Fit } from './lib/pipeline'
+import { evalPoly, type Fit } from './lib/pipeline'
 import type { ExamSummary, FromWorker, SliceData, Stage, ToWorker } from './lib/types'
-import { STEPS } from './lib/ui'
+import { fmt, STEPS, type StepKey } from './lib/ui'
 
 const STAGE_LABEL: Record<Stage, string> = {
-  leitura: 'Lendo o DICOM',
-  gradiente: 'Calculando ∇f',
+  leitura: 'Lendo as fatias',
+  gradiente: 'Calculando o gradiente',
   limiar: 'Procurando c*',
   segmentacao: 'Separando o pulmão',
   ajuste: 'Ajustando A(z)',
   pronto: 'Pronto',
 }
-// em qual etapa da tela cada fase do worker cai
-const STAGE_STEP: Record<Stage, number> = { leitura: 0, gradiente: 1, limiar: 2, segmentacao: 2, ajuste: 3, pronto: 5 }
+const STAGE_ORDER: Stage[] = ['leitura', 'gradiente', 'limiar', 'segmentacao', 'ajuste', 'pronto']
 
 /** Pixel inicial da sonda: o ponto da borda da máscara com o maior gradiente. */
 function borderProbe(d: SliceData, rows: number, cols: number): Probe {
@@ -39,10 +37,10 @@ function borderProbe(d: SliceData, rows: number, cols: number): Probe {
 
 interface AppProps {
   active: boolean // false enquanto a página inicial está na tela (o exame já vai carregando)
-  requestedStep: number | null
+  focus: StepKey | null // etapa aberta em tela própria; null = tela do volume
 }
 
-export default function App({ active, requestedStep }: AppProps) {
+export default function App({ active, focus }: AppProps) {
   const worker = useRef<Worker | null>(null)
   const [exams, setExams] = useState<ExamFiles[]>([])
   const [examId, setExamId] = useState<string | null>(null)
@@ -50,7 +48,6 @@ export default function App({ active, requestedStep }: AppProps) {
   const [progress, setProgress] = useState<{ stage: Stage; fraction: number }>({ stage: 'leitura', fraction: 0 })
   const [error, setError] = useState<string | null>(null)
 
-  const [step, setStep] = useState(0)
   const [slice, setSlice] = useState(0)
   const [sliceData, setSliceData] = useState<SliceData | null>(null)
   const [layers, setLayers] = useState({ mask: true, gt: true })
@@ -60,8 +57,6 @@ export default function App({ active, requestedStep }: AppProps) {
   const [sweep, setSweep] = useState<number | null>(null)
   const [probe, setProbe] = useState<Probe | null>(null)
   const [pinned, setPinned] = useState(false)
-
-  useEffect(() => { if (requestedStep !== null) setStep(requestedStep) }, [requestedStep])
 
   // Primeira fatia de um exame: põe a sonda num ponto da borda, onde as contas ficam interessantes
   useEffect(() => {
@@ -146,14 +141,13 @@ export default function App({ active, requestedStep }: AppProps) {
     requestSlice(k)
   }, [summary, requestSlice])
 
-  // ── Teclado: setas trocam de fatia, 1–5 trocam de etapa ──
+  // ── Teclado: setas trocam de fatia ──
   useEffect(() => {
     if (!active) return
     const h = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).tagName === 'INPUT') return
       if (e.key === 'ArrowUp' || e.key === 'ArrowRight') { e.preventDefault(); goSlice(slice + 1) }
       if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') { e.preventDefault(); goSlice(slice - 1) }
-      if (e.key >= '1' && e.key <= '5') setStep(Number(e.key) - 1)
     }
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
@@ -168,11 +162,12 @@ export default function App({ active, requestedStep }: AppProps) {
     return [nz[0] ?? 0, nz.at(-1) ?? 0] as const
   }, [summary])
 
-  const runVolume = () => {
+  const raf = useRef(0)
+  const runVolume = useCallback(() => {
     if (!summary) return
-    setStep(4)
+    cancelAnimationFrame(raf.current)
     const a = range[0] - 1, b = range[1] + 1
-    const dur = 3800
+    const dur = 4200
     const start = performance.now()
     const frame = (now: number) => {
       const k = Math.min(1, (now - start) / dur)
@@ -180,11 +175,22 @@ export default function App({ active, requestedStep }: AppProps) {
       const idx = a + (b - a) * e
       setSweep(idx)
       goSlice(Math.round(idx))
-      if (k < 1) requestAnimationFrame(frame)
-      else setTimeout(() => setSweep(null), 500)
+      if (k < 1) raf.current = requestAnimationFrame(frame)
+      else setTimeout(() => setSweep(null), 400)
     }
-    requestAnimationFrame(frame)
-  }
+    raf.current = requestAnimationFrame(frame)
+  }, [summary, range, goSlice])
+  useEffect(() => () => cancelAnimationFrame(raf.current), [])
+
+  // Ao abrir um paciente na tela do volume, a soma roda sozinha uma vez
+  const ranFor = useRef<string | null>(null)
+  useEffect(() => {
+    if (!active || focus !== null || !summary || ranFor.current === summary.id) return
+    ranFor.current = summary.id
+    const t = setTimeout(runVolume, 500)
+    return () => clearTimeout(t)
+  }, [active, focus, summary, runVolume])
+
   const runningVolume = useMemo(() => {
     if (sweep === null || !summary) return null
     let v = 0
@@ -192,120 +198,216 @@ export default function App({ active, requestedStep }: AppProps) {
     return v / 1e6
   }, [sweep, summary])
 
-  const loading = !summary
-  const stageStep = STAGE_STEP[progress.stage]
+  const loading = !summary || !fit
+  const stageK = STAGE_ORDER.indexOf(progress.stage)
+  const overall = Math.min(1, (stageK + progress.fraction) / 5)
+  const fi = focus ? STEPS.findIndex((s) => s.key === focus) : -1
+
+  const loader = loading && !error && (
+    <div className="loading">
+      <div className="box">
+        <div className="stage">{STAGE_LABEL[progress.stage]}…</div>
+        <div className="track"><div style={{ width: `${overall * 100}%` }} /></div>
+      </div>
+    </div>
+  )
 
   return (
     <div className="app">
-      <header className="header">
-        <div>
-          <h1 className="title">Volume pulmonar <em>por TC</em></h1>
-          <div className="subtitle">Cálculo II · segmentação com gradiente, curvas de nível e Lagrange · dataset LCTSC (TCIA)</div>
-        </div>
-        <div className="header-right">
-        <ModeSwitch active="tool" />
+      <header className="topbar">
+        {focus ? (
+          <a className="back" href="#/ferramenta">← Voltar ao volume</a>
+        ) : (
+          <a className="brand" href="#/"><img src="/favicon.svg" alt="" width={26} height={26} />Volume pulmonar <span>· Cálculo II</span></a>
+        )}
         <div className="patients">
           {exams.map((e, k) => (
             <button key={e.id} className={`chip${e.id === examId ? ' active' : ''}`} onClick={() => setExamId(e.id)}>
-              Paciente {k + 1}<span className="mono">{e.id.replace('LCTSC-Train-', '')}</span>
+              Paciente {k + 1}
             </button>
           ))}
         </div>
-        </div>
       </header>
-
-      {summary && fit && <ContextCard summary={summary} fitVolume={fit.volume} />}
-
-      <nav className="stepper">
-        {STEPS.map((s, k) => {
-          const fill = loading ? (k < stageStep ? 100 : k === stageStep ? progress.fraction * 100 : 0) : step === k ? 100 : 0
-          return (
-            <button key={s.n} className={`step${step === k ? ' active' : ''}${loading && k > stageStep ? ' pending' : ''}`} onClick={() => setStep(k)}>
-              <div className="n">{s.n}</div>
-              <div className="label">{s.label}</div>
-              <div className="hint">{s.hint}</div>
-              <div className="bar" style={{ width: `${fill}%` }} />
-            </button>
-          )
-        })}
-      </nav>
 
       {error && <div className="card error">{error}</div>}
 
-      <div className="grid">
-        <div className="left-col">
-        <div className="card">
-          <div className="card-title">
-            <h3>Fatia</h3>
-            <span className="aside">roda do mouse ou ← → para navegar</span>
-          </div>
-          {summary ? (
-            <>
-              <Viewer summary={summary} data={sliceData} sliceIndex={slice} step={step} layers={layers} cLevel={cLevel}
-                onWheel={(d) => goSlice(slice - d)} probe={probe} pinned={pinned} onProbe={onProbe} />
-              <div className="layers">
-                {step >= 3 ? (
-                  <>
-                    <button className={`toggle${layers.mask ? ' on' : ''}`} onClick={() => setLayers((l) => ({ ...l, mask: !l.mask }))}>
-                      <span className="sw" style={{ background: 'var(--series-ours)' }} />Nossa máscara
-                    </button>
-                    <button className={`toggle${layers.gt ? ' on' : ''}`} onClick={() => setLayers((l) => ({ ...l, gt: !l.gt }))}>
-                      <span className="sw" style={{ background: 'var(--series-gt)' }} />Contorno do especialista
-                    </button>
-                  </>
-                ) : (
-                  <span className="muted" style={{ fontSize: 12, padding: '5px 0' }}>
-                    {['Valores em HU, mostrados em tons de cinza.', 'Tamanho do gradiente em cada pixel.', 'A curva de nível muda com c: passe o mouse no gráfico ao lado.'][step]}
-                  </span>
-                )}
-              </div>
-            </>
-          ) : (
-            <div className="viewer" />
-          )}
-          {loading && !error && (
-            <div className="loading">
-              <div className="box">
-                <div className="stage">{STAGE_LABEL[progress.stage]}…</div>
-                <div className="track"><div style={{ width: `${progress.fraction * 100}%` }} /></div>
-              </div>
+      {focus === null ? (
+        <main className="page" key="main">
+          <div className="main-grid">
+            <div className="card stack-card">
+              <div className="card-title"><h3>O exame em 3D</h3><span className="aside">{summary ? `${summary.zs.length} fatias` : ''}</span></div>
+              {summary ? <Stack3D summary={summary} sliceIndex={slice} onSlice={goSlice} revealUpTo={sweep} /> : <div className="stack-wrap" />}
             </div>
-          )}
-        </div>
 
-        {summary && (
-          <div className="card">
-            <div className="card-title">
-              <h3>O exame em 3D</h3>
-              <span className="aside">{summary.zs.length} fatias · Δz = {summary.dz} mm · a fatia atual brilha</span>
+            <div className="card">
+              <div className="card-title">
+                <h3>Fatia {summary ? slice + 1 : ''}</h3>
+                <div className="layers">
+                  <button className={`toggle${layers.mask ? ' on' : ''}`} onClick={() => setLayers((l) => ({ ...l, mask: !l.mask }))}>
+                    <span className="sw" style={{ background: 'var(--series-ours)' }} />Nosso cálculo
+                  </button>
+                  <button className={`toggle${layers.gt ? ' on' : ''}`} onClick={() => setLayers((l) => ({ ...l, gt: !l.gt }))}>
+                    <span className="sw" style={{ background: 'var(--series-gt)' }} />Especialista
+                  </button>
+                </div>
+              </div>
+              {summary ? (
+                <Viewer summary={summary} data={sliceData} sliceIndex={slice} step={3} layers={layers} cLevel={cLevel}
+                  onWheel={(d) => goSlice(slice - d)} probe={null} pinned={false} onProbe={() => {}} captureWheel={false} />
+              ) : <div className="viewer" />}
+              {loader}
             </div>
-            <Stack3D summary={summary} sliceIndex={slice} onSlice={goSlice} revealUpTo={sweep} />
+
+            {summary && fit ? (
+              <VolumeCard summary={summary} fitVolume={fit.volume} running={runningVolume} onRun={runVolume}
+                sliceLabel={sweep === null ? null : `fatia ${Math.max(1, Math.min(summary.zs.length, Math.round(sweep) + 1))} de ${summary.zs.length}`} />
+            ) : <div className="card volume-card" />}
           </div>
-        )}
-        </div>
 
-        {summary && fit ? (
-          <CalcCard step={step} summary={summary} data={sliceData} probe={probe} pinned={pinned} cLevel={cLevel}
-            fit={fit.fit} fitVolume={fit.volume} sliceIndex={slice} />
-        ) : (
-          <div className="card calc-card" />
-        )}
-
-        <div className="side">
           {summary && fit && (
-            <>
-              <StepPanel step={step} summary={summary} fit={fit.fit} cLevel={cLevel} onLevel={setCLevel} degree={degree} onDegree={onDegree} />
-              <VolumeCard summary={summary} fitVolume={fit.volume} running={runningVolume} onRun={runVolume} />
-            </>
+            <div className="card profile">
+              <ProfileChart summary={summary} fit={fit.fit} sliceIndex={slice} onSlice={goSlice} showFit={false} sweep={sweep} />
+            </div>
           )}
-        </div>
-      </div>
 
-      {summary && fit && (
-        <div className="card profile">
-          <ProfileChart summary={summary} fit={fit.fit} sliceIndex={slice} onSlice={goSlice} showFit={step >= 3} sweep={sweep} />
-        </div>
+          <section className="deeper">
+            <h2>Por dentro do cálculo</h2>
+            <p>Cada etapa em tela própria, com as contas feitas neste exame.</p>
+            <div className="deeper-grid">
+              {STEPS.map((s) => (
+                <a key={s.key} className="deeper-card" href={`#/ferramenta/${s.key}`}>
+                  <span className="n">{s.n}</span>
+                  <b>{s.label}</b>
+                  <span>{s.idea}</span>
+                  <i>→</i>
+                </a>
+              ))}
+            </div>
+          </section>
+        </main>
+      ) : (
+        <main className="page focus" key={focus}>
+          <nav className="focus-steps">
+            {STEPS.map((s) => (
+              <a key={s.key} href={`#/ferramenta/${s.key}`} className={s.key === focus ? 'on' : ''}>
+                <span className="n">{s.n}</span>{s.label}
+              </a>
+            ))}
+          </nav>
+          <div className="focus-head">
+            <h1>{STEPS[fi].label}</h1>
+            <p>{FOCUS_TEXT[focus]}</p>
+          </div>
+
+          <div className="focus-grid">
+            <div className="card focus-main">
+              {loading || !summary || !fit ? (
+                <><div className="viewer" />{loader}</>
+              ) : focus === 'gradiente' || focus === 'curva' ? (
+                <>
+                  <Viewer summary={summary} data={sliceData} sliceIndex={slice} step={STEPS[fi].view} layers={layers} cLevel={cLevel}
+                    onWheel={(d) => goSlice(slice - d)} probe={probe} pinned={pinned} onProbe={onProbe} />
+                  <div className="focus-hint">Passe o mouse na fatia para escolher um pixel · clique para fixar · roda do mouse troca de fatia</div>
+                </>
+              ) : (
+                <>
+                  <ProfileChart summary={summary} fit={fit.fit} sliceIndex={slice} onSlice={goSlice} showFit sweep={sweep} />
+                  {focus === 'ajuste' && <AjusteControls summary={summary} fit={fit.fit} degree={degree} onDegree={onDegree} />}
+                  {focus === 'volume' && (
+                    <div className="volume-row">
+                      <div><span className="muted">Integral do polinômio</span><b>{fmt(runningVolume ?? fit.volume, 2)} L</b></div>
+                      <div><span className="muted">Especialista</span><b className="gt">{fmt(summary.volumes.gabarito, 2)} L</b></div>
+                      <button className="btn" onClick={runVolume} disabled={sweep !== null}>{sweep !== null ? 'Somando…' : '▶  Somar as fatias'}</button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="side">
+              {focus === 'curva' && summary && (
+                <div className="card">
+                  <div className="card-title"><h3>Qual c escolher?</h3><span className="aside">c* = {summary.threshold.cStar} HU</span></div>
+                  <ThresholdChart curve={summary.threshold} cLevel={cLevel} onLevel={setCLevel} />
+                  <div className="slider">
+                    <span>c</span>
+                    <input type="range" min={summary.threshold.c[0]} max={summary.threshold.c.at(-1)} step={10} value={cLevel}
+                      onChange={(e) => setCLevel(Number(e.target.value))} />
+                    <span className="val">{cLevel} HU</span>
+                  </div>
+                </div>
+              )}
+              <div className="card calc-card">
+                <div className="card-title">
+                  <h3>A conta</h3>
+                  <span className="aside">
+                    {focus === 'gradiente' || focus === 'curva' ? (probe ? `pixel (${probe.x}, ${probe.y})${pinned ? ' · fixado' : ''}` : '') : focus === 'ajuste' ? `fatia ${slice + 1}` : 'exame inteiro'}
+                  </span>
+                </div>
+                <div className="panel" key={focus}>
+                  {summary && fit ? (
+                    <FocusCalc focus={focus} summary={summary} fit={fit} data={sliceData} probe={probe} pinned={pinned} cLevel={cLevel} slice={slice} />
+                  ) : <p className="muted">Carregando…</p>}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <nav className="focus-nav">
+            {fi > 0 ? <a href={`#/ferramenta/${STEPS[fi - 1].key}`}>← {STEPS[fi - 1].label}</a> : <a href="#/ferramenta">← Volume</a>}
+            {fi < STEPS.length - 1 ? <a href={`#/ferramenta/${STEPS[fi + 1].key}`}>{STEPS[fi + 1].label} →</a> : <a href="#/ferramenta">Voltar ao volume →</a>}
+          </nav>
+        </main>
       )}
+    </div>
+  )
+}
+
+const FOCUS_TEXT: Record<StepKey, ReactNode> = {
+  gradiente: <>Cada pixel tem um valor de densidade f(x, y). O gradiente mede quanto f muda ao redor dele: é enorme na parede do pulmão e quase zero no resto.</>,
+  curva: <>Cada valor c desenha uma curva de nível f = c. A curva escolhida é a que passa onde o gradiente médio é maior: o máximo c*.</>,
+  ajuste: <>Cada ponto é a área de uma fatia. A curva verde é o polinômio de menor erro com área zero nas pontas, achado com multiplicadores de Lagrange.</>,
+  volume: <>A integral do polinômio dá o volume. A soma de Riemann das fatias (área × espessura) confere o resultado.</>,
+}
+
+function FocusCalc({ focus, summary, fit, data, probe, pinned, cLevel, slice }: {
+  focus: StepKey; summary: ExamSummary; fit: { fit: Fit; volume: number }; data: SliceData | null
+  probe: Probe | null; pinned: boolean; cLevel: number; slice: number
+}) {
+  if (focus === 'ajuste') return <CalcAjuste summary={summary} fit={fit.fit} sliceIndex={slice} />
+  if (focus === 'volume') return <CalcVolume summary={summary} fit={fit.fit} fitVolume={fit.volume} />
+  if (!data || !probe) return <p className="muted">Carregando a fatia…</p>
+  const step = focus === 'gradiente' ? 1 : 2
+  return (
+    <>
+      <NeighborGrid step={step} summary={summary} data={data} probe={probe} pinned={pinned} cLevel={cLevel}
+        fit={fit.fit} fitVolume={fit.volume} sliceIndex={slice} />
+      {focus === 'gradiente'
+        ? <CalcGradiente summary={summary} data={data} probe={probe} />
+        : <CalcCurva summary={summary} data={data} probe={probe} cLevel={cLevel} />}
+    </>
+  )
+}
+
+function AjusteControls({ summary, fit, degree, onDegree }: { summary: ExamSummary; fit: Fit; degree: number; onDegree: (d: number) => void }) {
+  const rms = useMemo(() => {
+    let s = 0, k = 0
+    summary.zs.forEach((z, i) => {
+      const t = (z - fit.z0) / (fit.zf - fit.z0)
+      if (t < 0 || t > 1) return
+      s += (evalPoly(fit.coef, t) - summary.areas[i]) ** 2; k++
+    })
+    return Math.sqrt(s / Math.max(1, k)) / 100
+  }, [summary, fit])
+  return (
+    <div className="ajuste-row">
+      <div className="slider">
+        <span>grau do polinômio</span>
+        <input type="range" min={2} max={12} step={1} value={degree} onChange={(e) => onDegree(Number(e.target.value))} />
+        <span className="val">{degree}</span>
+      </div>
+      <div className="muted">erro médio <b className="mono">{fmt(rms, 1)} cm²</b> por fatia</div>
+      <Tex className="formula slim">{String.raw`\min E \ \text{ com }\ \hat A(z_0) = \hat A(z_f) = 0 \;\Rightarrow\; \nabla E = \lambda_1 \nabla g_1 + \lambda_2 \nabla g_2`}</Tex>
     </div>
   )
 }

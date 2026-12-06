@@ -82,10 +82,10 @@ export default function ProfileChart({ summary, fit, sliceIndex, onSlice, showFi
   return (
     <div ref={ref} style={{ position: 'relative' }}>
       <div className="card-title">
-        <h3>Área do pulmão em cada fatia, A(z)</h3>
+        <h3>Área de cada fatia, A(z) <span className="muted" style={{ fontWeight: 400 }}>· o volume é a área sob a curva</span></h3>
         <div className="legend">
-          <span><i className="bar" style={{ background: 'var(--series-ours)' }} />Nosso método</span>
-          <span><i style={{ background: 'var(--series-gt)' }} />Gabarito (especialista)</span>
+          <span><i className="bar" style={{ background: 'var(--series-ours)' }} />Nosso cálculo</span>
+          <span><i style={{ background: 'var(--series-gt)' }} />Especialista</span>
           {showFit && <span><i style={{ background: 'var(--series-fit)' }} />Ajuste polinomial</span>}
         </div>
       </div>

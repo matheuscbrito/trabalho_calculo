@@ -1,27 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 
+/** As quatro etapas do cálculo. `view` é o modo da fatia no Viewer (1 gradiente, 2 curva, 3 máscara). */
 export const STEPS = [
-  {
-    n: '01', label: 'Leitura', hint: 'DICOM → f(x, y) em HU',
-    why: 'Uma função de duas variáveis é uma regra que dá um número para cada ponto (x, y). A tomografia já é isso. Tratar a imagem como f(x, y) libera todas as ferramentas do Cálculo II.',
-  },
-  {
-    n: '02', label: 'Gradiente', hint: '‖∇f‖ acende a borda',
-    why: 'A derivada mede variação. Dentro do pulmão, f quase não muda. Na parede do pulmão, ela salta centenas de HU em poucos milímetros. Por isso ‖∇f‖ só fica grande na borda.',
-  },
-  {
-    n: '03', label: 'Curva de nível', hint: 'o gradiente escolhe c*',
-    why: 'Ao longo de uma curva de nível f é constante, então ∇f é perpendicular a ela e a derivada na direção normal vale ‖∇f‖. A curva que passa bem na borda é a de maior ‖∇f‖ médio.',
-  },
-  {
-    n: '04', label: 'Ajuste', hint: 'mínimo com Lagrange',
-    why: 'O erro E é uma função quadrática dos coeficientes, então o mínimo está onde as derivadas parciais zeram. Com as restrições, vale ∇E paralelo a ∇g (Lagrange), e tudo vira um sistema linear.',
-  },
-  {
-    n: '05', label: 'Volume', hint: 'V = ∫ A(z) dz',
-    why: 'Fatiar e somar é a definição da integral. Com o polinômio, a integral sai exata, termo a termo. A soma de Riemann das fatias serve de conferência.',
-  },
+  { key: 'gradiente', n: '01', label: 'Gradiente', idea: 'A borda é onde a imagem muda mais rápido', view: 1 },
+  { key: 'curva', n: '02', label: 'Curva de nível', idea: 'O maior gradiente escolhe o limiar', view: 2 },
+  { key: 'ajuste', n: '03', label: 'Ajuste', idea: 'Uma curva suave para as áreas, com Lagrange', view: 3 },
+  { key: 'volume', n: '04', label: 'Volume', idea: 'Somar as fatias é integrar', view: 3 },
 ] as const
+export type StepKey = (typeof STEPS)[number]['key']
 
 /** Formata números no padrão brasileiro. */
 export const fmt = (v: number, digits = 2) =>

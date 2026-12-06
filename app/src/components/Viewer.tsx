@@ -14,6 +14,7 @@ interface Props {
   probe: Probe | null
   pinned: boolean
   onProbe: (p: Probe, click: boolean) => void
+  captureWheel?: boolean // false: a roda do mouse rola a página normalmente
 }
 
 // Janela de pulmão: nível −600 HU, largura 1500 HU
@@ -21,7 +22,7 @@ const W_LO = -1350
 const W_HI = 150
 const R_BOX = 2 // a vizinhança 5×5 mostrada no card "Cálculo ao vivo"
 
-export default function Viewer({ summary, data, sliceIndex, step, layers, cLevel, onWheel, probe, pinned, onProbe }: Props) {
+export default function Viewer({ summary, data, sliceIndex, step, layers, cLevel, onWheel, probe, pinned, onProbe, captureWheel = true }: Props) {
   const gray = useRef<HTMLCanvasElement>(null)
   const grad = useRef<HTMLCanvasElement>(null)
   const level = useRef<HTMLCanvasElement>(null)
@@ -34,11 +35,12 @@ export default function Viewer({ summary, data, sliceIndex, step, layers, cLevel
   const wheelRef = useRef(onWheel)
   wheelRef.current = onWheel
   useEffect(() => {
+    if (!captureWheel) return
     const el = root.current!
     const h = (e: WheelEvent) => { e.preventDefault(); wheelRef.current(Math.sign(e.deltaY)) }
     el.addEventListener('wheel', h, { passive: false })
     return () => el.removeEventListener('wheel', h)
-  }, [])
+  }, [captureWheel])
 
   // Fatia em tons de cinza e mapa do gradiente
   useEffect(() => {

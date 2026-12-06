@@ -83,7 +83,7 @@ function tissue(v: number) {
 const R = 2 // raio da vizinhança
 const CELL = 46
 
-function NeighborGrid({ step, summary, data, probe, cLevel }: Props & { data: SliceData; probe: Probe }) {
+export function NeighborGrid({ step, summary, data, probe, cLevel }: Props & { data: SliceData; probe: Probe }) {
   const { cols, rows } = summary
   const size = (2 * R + 1) * CELL
   const cells: { i: number; j: number; v: number; inMask: boolean }[] = []
@@ -180,7 +180,7 @@ function CalcLeitura({ summary, data, probe }: { summary: ExamSummary; data: Sli
 
 // ───────────────────────── etapa 2 ─────────────────────────
 
-function CalcGradiente({ summary, data, probe }: { summary: ExamSummary; data: SliceData; probe: Probe }) {
+export function CalcGradiente({ summary, data, probe }: { summary: ExamSummary; data: SliceData; probe: Probe }) {
   const p = partials(data, summary, probe)
   const dx = tn(summary.dx, 3), dy = tn(summary.dy, 3)
   return (
@@ -208,7 +208,7 @@ function CalcGradiente({ summary, data, probe }: { summary: ExamSummary; data: S
 
 // ───────────────────────── etapa 3 ─────────────────────────
 
-function CalcCurva({ summary, data, probe, cLevel }: { summary: ExamSummary; data: SliceData; probe: Probe; cLevel: number }) {
+export function CalcCurva({ summary, data, probe, cLevel }: { summary: ExamSummary; data: SliceData; probe: Probe; cLevel: number }) {
   const p = partials(data, summary, probe)
   const cStar = summary.threshold.cStar
   if (p.g < 1) {
@@ -259,7 +259,7 @@ function polyTex(coef: number[], variable: string) {
   return rows.map((r, i) => (i === 0 ? `\\hat A(t) &= ${r}` : `&\\quad ${r}`)).join(' \\\\[2pt] ')
 }
 
-function CalcAjuste({ summary, fit, sliceIndex }: { summary: ExamSummary; fit: Fit; sliceIndex: number }) {
+export function CalcAjuste({ summary, fit, sliceIndex }: { summary: ExamSummary; fit: Fit; sliceIndex: number }) {
   const area = summary.areas[sliceIndex] ?? 0
   const n = Math.round(area / (summary.dx * summary.dy))
   const z = summary.zs[sliceIndex]
@@ -302,7 +302,7 @@ function CalcAjuste({ summary, fit, sliceIndex }: { summary: ExamSummary; fit: F
 
 // ───────────────────────── etapa 5 ─────────────────────────
 
-function CalcVolume({ summary, fit, fitVolume }: { summary: ExamSummary; fit: Fit; fitVolume: number }) {
+export function CalcVolume({ summary, fit, fitVolume }: { summary: ExamSummary; fit: Fit; fitVolume: number }) {
   const Lcm = (fit.zf - fit.z0) / 10
   const fr = fit.coef
     .map((a, k) => ({ a: a / 100, k }))
