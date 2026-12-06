@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { evalPoly, fitConstrained } from '../lib/pipeline'
-import { areaOf, N, noisy, synthetic } from '../lib/synthetic'
+import { areaOf, N, noisy, useSlice, type Slice } from '../lib/slice'
 import { fmt, GRAD_LUT } from '../lib/ui'
 
-// Figuras interativas da página inicial. Usam a fatia sintética de lib/synthetic.ts.
+// Figuras interativas da página inicial. As duas primeiras usam uma fatia real do paciente 1 (lib/slice.ts).
 
 const W_LO = -1350, W_HI = 150 // janela de pulmão
 
@@ -20,7 +20,7 @@ function paintGray(ctx: CanvasRenderingContext2D, f: Float32Array) {
 function paintGrad(ctx: CanvasRenderingContext2D, grad: Float32Array) {
   const img = new ImageData(N, N)
   for (let i = 0; i < N * N; i++) {
-    const t = Math.min(255, Math.sqrt(Math.max(0, grad[i] - 6) / 220) * 255) | 0
+    const t = Math.min(255, Math.sqrt(grad[i] / 600) * 255) | 0
     img.data[i * 4] = GRAD_LUT[t * 3]; img.data[i * 4 + 1] = GRAD_LUT[t * 3 + 1]; img.data[i * 4 + 2] = GRAD_LUT[t * 3 + 2]
     img.data[i * 4 + 3] = 255
   }
@@ -37,18 +37,19 @@ const pixelOf = (e: React.PointerEvent<HTMLElement>) => {
 
 // ───────────────────────── 1 · gradiente ─────────────────────────
 
+const Loading = () => <div className="fig-box"><div className="fig-canvas loading-fig" /></div>
+
 export function FigGradiente() {
-  const s = synthetic()
+  const s = useSlice()
+  return s ? <Gradiente s={s} /> : <Loading />
+}
+
+function Gradiente({ s }: { s: Slice }) {
   const gray = useRef<HTMLCanvasElement>(null)
   const grad = useRef<HTMLCanvasElement>(null)
   const [mode, setMode] = useState<'f' | 'grad'>('grad')
-  // começa na borda do pulmão esquerdo (maior ‖∇f‖ indo do centro dele para fora), onde a seta aparece bem
-  const [p, setP] = useState(() => {
-    const y = N >> 1
-    let best = 0, bx = 30
-    for (let x = Math.round(N * 0.32); x > Math.round(N * 0.12); x--) if (s.grad[y * N + x] > best) { best = s.grad[y * N + x]; bx = x }
-    return { x: bx, y }
-  })
+  // começa num ponto da parede do pulmão, onde a seta aparece bem
+  const [p, setP] = useState(s.edge)
 
   useEffect(() => {
     paintGray(gray.current!.getContext('2d')!, s.f)
@@ -57,7 +58,7 @@ export function FigGradiente() {
 
   const i = p.y * N + p.x
   const g = s.grad[i]
-  const len = Math.min(16, 3 + g / 18)
+  const len = Math.min(26, 6 + g / 16)
   const ux = g > 1 ? s.fx[i] / g : 0, uy = g > 1 ? s.fy[i] / g : 0
 
   return (
@@ -75,16 +76,16 @@ export function FigGradiente() {
               <path d="M0 0L10 5L0 10z" fill="#ffd166" />
             </marker>
           </defs>
-          {g > 8 && (
+          {g > 15 && (
             <line x1={p.x + 0.5} y1={p.y + 0.5} x2={p.x + 0.5 + ux * len} y2={p.y + 0.5 + uy * len}
-              stroke="#ffd166" strokeWidth={1.4} markerEnd="url(#fig-arrow)" />
+              stroke="#ffd166" strokeWidth={2} markerEnd="url(#fig-arrow)" />
           )}
-          <circle cx={p.x + 0.5} cy={p.y + 0.5} r={1.8} fill="#fff" stroke="#0b0d10" strokeWidth={0.6} />
+          <circle cx={p.x + 0.5} cy={p.y + 0.5} r={2.4} fill="#fff" stroke="#0b0d10" strokeWidth={0.8} />
         </svg>
       </div>
       <div className="fig-read">
         <span>‖∇f‖ = <b>{fmt(g, 0)}</b> HU/mm</span>
-        <span className="muted">{g > 90 ? 'borda: f muda rápido aqui' : g > 25 ? 'alguma variação (um vaso, por exemplo)' : 'região lisa: f quase não muda'}</span>
+        <span className="muted">{g > 120 ? 'borda: f muda rápido aqui' : g > 40 ? 'alguma variação (um vaso, por exemplo)' : 'região lisa: f quase não muda'}</span>
       </div>
       <div className="fig-hint">Passe o mouse na imagem. A seta é ∇f: aponta para onde f mais cresce.</div>
     </div>
@@ -94,7 +95,11 @@ export function FigGradiente() {
 // ───────────────────────── 2 · curva de nível ─────────────────────────
 
 export function FigCurva() {
-  const s = synthetic()
+  const s = useSlice()
+  return s ? <Curva s={s} /> : <Loading />
+}
+
+function Curva({ s }: { s: Slice }) {
   const { c: cs, mean, cStar } = s.levels
   const gray = useRef<HTMLCanvasElement>(null)
   const over = useRef<HTMLCanvasElement>(null)
@@ -122,21 +127,28 @@ export function FigCurva() {
     return () => { cancelAnimationFrame(raf); io.disconnect() }
   }, [touched, cStar])
 
+  // só por dentro do corpo, longe da pele (senão a curva também contorna o corpo por fora)
+  const inner = useMemo(() => {
+    const m = new Uint8Array(N * N), b = s.body
+    for (let i = 4 * N; i < N * N - 4 * N; i++) m[i] = b[i] & b[i - 4] & b[i + 4] & b[i - 4 * N] & b[i + 4 * N]
+    return m
+  }, [s])
+
   useEffect(() => {
     const img = new ImageData(N, N)
     for (let y = 0; y < N - 1; y++) {
       for (let x = 0; x < N - 1; x++) {
         const i = y * N + x, o = i * 4
         const a = s.f[i] < c
-        if (s.body[i] && (a !== s.f[i + 1] < c || a !== s.f[i + N] < c)) {
+        if (inner[i] && (a !== s.f[i + 1] < c || a !== s.f[i + N] < c)) {
           img.data[o] = 150; img.data[o + 1] = 210; img.data[o + 2] = 255; img.data[o + 3] = 255
-        } else if (s.body[i] && a) {
+        } else if (inner[i] && a) {
           img.data[o] = 51; img.data[o + 1] = 140; img.data[o + 2] = 237; img.data[o + 3] = 110
         }
       }
     }
     over.current!.getContext('2d')!.putImageData(img, 0, 0)
-  }, [c, s])
+  }, [c, s, inner])
 
   const set = (v: number) => { setTouched(true); setC(v) }
   const k = cs.indexOf(c)

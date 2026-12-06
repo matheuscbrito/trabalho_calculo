@@ -94,7 +94,7 @@ projeto-calculo/
         │   ├── dicom.ts        # Etapa 1: DICOM → f(x, y) em HU; RTSTRUCT → contornos
         │   ├── pipeline.ts     # Etapas 2–5: gradiente, c*, máscara, Lagrange, volume
         │   ├── types.ts        # contrato entre o Worker e a interface
-        │   ├── synthetic.ts    # fatia sintética das figuras da página inicial
+        │   ├── slice.ts        # fatia real da página inicial (public/fatia.bin, gerada por scripts/fatia_exemplo.mjs)
         │   └── ui.ts           # etapas, formatação, animações
         ├── worker.ts           # roda o pipeline fora da thread da interface
         ├── components/         # Intro, IntroFigures, RotatingWord (página inicial); Viewer, Stack3D,
