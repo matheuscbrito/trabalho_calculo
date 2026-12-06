@@ -2,6 +2,7 @@
 // Roda o pipeline inteiro fora da thread da interface, para a tela não travar.
 import { loadContours, loadVolume, type ExamFiles, type Volume } from './lib/dicom'
 import { fitConstrained, gradientMagnitude, riemannVolume, segment, thresholdCurve } from './lib/pipeline'
+import { DATA_URL } from './lib/data'
 import { THUMB, type ExamSummary, type FromWorker, type Stage, type ToWorker } from './lib/types'
 
 const post = (msg: FromWorker, transfer: Transferable[] = []) => self.postMessage(msg, transfer)
@@ -30,8 +31,8 @@ async function load(exam: ExamFiles) {
   const lap = (k: string) => { const n = performance.now(); timings[k] = Math.round(n - t); t = n }
 
   // 1. Leitura
-  vol = await loadVolume(`/data/${exam.id}/CT`, exam.ct, (f) => progress('leitura', f))
-  const contours = exam.rtstruct[0] ? await loadContours(`/data/${exam.id}/RTSTRUCT/${exam.rtstruct[0]}`, vol) : []
+  vol = await loadVolume(`${DATA_URL}/${exam.id}/CT`, exam.ct, (f) => progress('leitura', f))
+  const contours = exam.rtstruct[0] ? await loadContours(`${DATA_URL}/${exam.id}/RTSTRUCT/${exam.rtstruct[0]}`, vol) : []
   lap('leitura')
 
   // 2. Gradiente

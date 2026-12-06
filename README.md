@@ -25,7 +25,9 @@ Volume do gabarito = Σ (área do contorno pela fórmula do laço) × espessura.
 
 ### Baixar os dados
 
-Os exames ficam fora do git (~260 MB). Na raiz do projeto:
+Os 3 exames já estão no repositório, em `data/` (~260 MB): basta clonar.
+O app publicado lê os arquivos direto do GitHub (`raw.githubusercontent.com`).
+Para baixar de novo da TCIA, na raiz do projeto:
 
 ```bash
 bash scripts/baixar_dados.sh
@@ -64,7 +66,7 @@ Limitação visível: a traqueia entra na máscara (está ligada aos pulmões em
 
 ## Rodar o app
 
-Precisa de Node 20+. Com os dados baixados:
+Precisa de Node 20+:
 
 ```bash
 cd app
@@ -82,10 +84,10 @@ na pilha 3D, mover o mouse sobe/desce e arrastar gira.
 
 ```
 projeto-calculo/
-├── data/                       # exames (fora do git)
+├── data/                       # exames DICOM + index.json
 ├── scripts/baixar_dados.sh     # download dos 3 pacientes
 └── app/                        # aplicação web (Vite + React + TypeScript)
-    ├── vite.config.ts          # serve ../data em /data no modo dev
+    ├── vite.config.ts          # serve ../data em /data no modo dev e gera data/index.json
     └── src/
         ├── lib/
         │   ├── dicom.ts        # Etapa 1: DICOM → f(x, y) em HU; RTSTRUCT → contornos

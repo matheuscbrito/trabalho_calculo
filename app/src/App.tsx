@@ -4,6 +4,7 @@ import Stack3D from './components/Stack3D'
 import StepPanel from './components/StepPanel'
 import Viewer from './components/Viewer'
 import VolumeCard from './components/VolumeCard'
+import { DATA_URL } from './lib/data'
 import type { ExamFiles } from './lib/dicom'
 import type { Fit } from './lib/pipeline'
 import type { ExamSummary, FromWorker, SliceData, Stage, ToWorker } from './lib/types'
@@ -82,7 +83,7 @@ export default function App() {
       }
     }
     let alive = true
-    fetch('/data/index.json').then((r) => r.json()).then((list: ExamFiles[]) => {
+    fetch(`${DATA_URL}/index.json`).then((r) => r.json()).then((list: ExamFiles[]) => {
       if (!alive) return
       setExams(list)
       if (list[0]) setExamId(list[0].id)

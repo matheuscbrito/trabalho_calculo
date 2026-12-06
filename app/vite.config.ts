@@ -24,10 +24,17 @@ function listExams() {
     .sort((a, b) => a.id.localeCompare(b.id))
 }
 
+// Grava data/index.json (vai para o git, e é o que o app publicado lê do GitHub).
+function writeIndex() {
+  if (fs.existsSync(DATA_DIR)) fs.writeFileSync(path.join(DATA_DIR, 'index.json'), JSON.stringify(listExams(), null, 2) + '\n')
+}
+
 function dataPlugin(): Plugin {
   return {
     name: 'dados-dicom',
+    buildStart: writeIndex,
     configureServer(server) {
+      writeIndex()
       server.middlewares.use('/data', (req, res, next) => {
         const url = decodeURIComponent((req.url ?? '/').split('?')[0])
         if (url === '/index.json') {

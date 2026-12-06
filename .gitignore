@@ -1,6 +1,3 @@
-# Exames (pesados) — baixe com scripts/baixar_dados.sh
-data/
-
 # Node / TypeScript
 node_modules/
 dist/
