@@ -1,0 +1,141 @@
+import { useEffect, useRef } from 'react'
+import type { ExamSummary, SliceData } from '../lib/types'
+import { fmt, GRAD_LUT } from '../lib/ui'
+
+interface Props {
+  summary: ExamSummary
+  data: SliceData | null
+  sliceIndex: number
+  step: number
+  layers: { mask: boolean; gt: boolean }
+  cLevel: number
+  onWheel: (delta: number) => void
+}
+
+// Janela de pulmão: nível −600 HU, largura 1500 HU
+const W_LO = -1350
+const W_HI = 150
+
+export default function Viewer({ summary, data, sliceIndex, step, layers, cLevel, onWheel }: Props) {
+  const gray = useRef<HTMLCanvasElement>(null)
+  const grad = useRef<HTMLCanvasElement>(null)
+  const level = useRef<HTMLCanvasElement>(null)
+  const mask = useRef<HTMLCanvasElement>(null)
+  const gt = useRef<HTMLCanvasElement>(null)
+  const root = useRef<HTMLDivElement>(null)
+  const { rows, cols } = summary
+
+  // Roda do mouse troca de fatia (listener não passivo para poder bloquear a rolagem da página)
+  const wheelRef = useRef(onWheel)
+  wheelRef.current = onWheel
+  useEffect(() => {
+    const el = root.current!
+    const h = (e: WheelEvent) => { e.preventDefault(); wheelRef.current(Math.sign(e.deltaY)) }
+    el.addEventListener('wheel', h, { passive: false })
+    return () => el.removeEventListener('wheel', h)
+  }, [])
+
+  // Fatia em tons de cinza e mapa do gradiente
+  useEffect(() => {
+    if (!data) return
+    const n = rows * cols
+    const g = new ImageData(cols, rows)
+    const h = new ImageData(cols, rows)
+    for (let i = 0; i < n; i++) {
+      const v = Math.max(0, Math.min(255, ((data.hu[i] - W_LO) / (W_HI - W_LO)) * 255))
+      const o = i * 4
+      g.data[o] = g.data[o + 1] = g.data[o + 2] = v
+      g.data[o + 3] = 255
+      const t = Math.min(255, Math.sqrt(data.grad[i] / 700) * 255) | 0
+      h.data[o] = GRAD_LUT[t * 3]; h.data[o + 1] = GRAD_LUT[t * 3 + 1]; h.data[o + 2] = GRAD_LUT[t * 3 + 2]
+      h.data[o + 3] = 255
+    }
+    gray.current!.getContext('2d')!.putImageData(g, 0, 0)
+    grad.current!.getContext('2d')!.putImageData(h, 0, 0)
+
+    // Máscara do nosso método: preenchimento + borda
+    const m = new ImageData(cols, rows)
+    for (let y = 1; y < rows - 1; y++) {
+      for (let x = 1; x < cols - 1; x++) {
+        const i = y * cols + x
+        if (!data.mask[i]) continue
+        const edge = !data.mask[i - 1] || !data.mask[i + 1] || !data.mask[i - cols] || !data.mask[i + cols]
+        const o = i * 4
+        if (edge) { m.data[o] = 150; m.data[o + 1] = 205; m.data[o + 2] = 255; m.data[o + 3] = 255 }
+        else { m.data[o] = 51; m.data[o + 1] = 140; m.data[o + 2] = 237; m.data[o + 3] = 95 }
+      }
+    }
+    mask.current!.getContext('2d')!.putImageData(m, 0, 0)
+  }, [data, rows, cols])
+
+  // Curva de nível γc = {f = c}: pixels onde f cruza c em relação ao vizinho
+  useEffect(() => {
+    if (!data) return
+    const img = new ImageData(cols, rows)
+    const c = cLevel
+    for (let y = 0; y < rows - 1; y++) {
+      for (let x = 0; x < cols - 1; x++) {
+        const i = y * cols + x
+        const a = data.hu[i] < c
+        if (a !== data.hu[i + 1] < c || a !== data.hu[i + cols] < c) {
+          const o = i * 4
+          img.data[o] = 130; img.data[o + 1] = 195; img.data[o + 2] = 255; img.data[o + 3] = 255
+        }
+      }
+    }
+    level.current!.getContext('2d')!.putImageData(img, 0, 0)
+  }, [data, cLevel, rows, cols])
+
+  // Contorno do especialista (gabarito)
+  useEffect(() => {
+    const ctx = gt.current!.getContext('2d')!
+    ctx.clearRect(0, 0, cols, rows)
+    ctx.lineWidth = 2
+    ctx.strokeStyle = '#e76624'
+    ctx.shadowColor = 'rgba(231, 102, 36, 0.7)'
+    ctx.shadowBlur = 6
+    for (const c of summary.contours) {
+      if (c.slice !== sliceIndex) continue
+      ctx.beginPath()
+      for (let k = 0; k < c.points.length; k += 2) {
+        if (k === 0) ctx.moveTo(c.points[k], c.points[k + 1])
+        else ctx.lineTo(c.points[k], c.points[k + 1])
+      }
+      ctx.closePath()
+      ctx.stroke()
+    }
+  }, [summary, sliceIndex, rows, cols])
+
+  const area = summary.areas[sliceIndex] ?? 0
+  const gtArea = summary.gtAreas[sliceIndex] ?? 0
+  const showGrad = step === 1
+  const showLevel = step === 2
+  const showMask = step >= 3 && layers.mask
+  const showGt = step >= 3 && layers.gt
+
+  return (
+    <div className="viewer" ref={root}>
+      <canvas ref={gray} width={cols} height={rows} style={{ opacity: showGrad ? 0 : 1 }} />
+      <canvas ref={grad} width={cols} height={rows} style={{ opacity: showGrad ? 1 : 0 }} />
+      <canvas ref={level} width={cols} height={rows}
+        style={{ opacity: showLevel ? 1 : 0, filter: 'drop-shadow(0 0 3px rgba(51,140,237,0.9))' }} />
+      <canvas ref={mask} width={cols} height={rows} style={{ opacity: showMask ? 1 : 0 }} />
+      <canvas ref={gt} width={cols} height={rows} style={{ opacity: showGt ? 1 : 0 }} />
+      <div className="hud">
+        <span>Fatia {sliceIndex + 1} / {summary.zs.length}</span>
+        <span>z = {fmt(summary.zs[sliceIndex] ?? 0, 1)} mm</span>
+      </div>
+      <div className="area-badge">
+        {step === 1 ? (
+          <span className="muted">‖∇f‖ em HU/mm · claro = borda</span>
+        ) : step === 2 ? (
+          <><b>{fmt(cLevel, 0)}</b> HU <span className="muted">· curva de nível γ<sub>c</sub></span></>
+        ) : step === 0 ? (
+          <span className="muted">Janela de pulmão · −1350 a 150 HU</span>
+        ) : (
+          <><b>{fmt(area / 100, 1)}</b> cm² <span className="muted">· gabarito {fmt(gtArea / 100, 1)} cm²</span></>
+        )}
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,18 @@
+# Exames (pesados) — baixe com scripts/baixar_dados.sh
+data/
+
+# Node / TypeScript
+node_modules/
+dist/
+.vite/
+
+# Sistema / editores
+.DS_Store
+.vscode/
+.idea/
+
+# Python (notebooks de exploração)
+__pycache__/
+.ipynb_checkpoints/
+.venv/
+*.tsbuildinfo
