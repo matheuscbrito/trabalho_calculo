@@ -1,15 +1,10 @@
-import katex from 'katex'
 import { useMemo } from 'react'
 import type { Fit } from '../lib/pipeline'
 import { evalPoly } from '../lib/pipeline'
 import type { ExamSummary } from '../lib/types'
 import { fmt, STEPS } from '../lib/ui'
+import Tex from './Tex'
 import ThresholdChart from './ThresholdChart'
-
-function Tex({ children }: { children: string }) {
-  const html = useMemo(() => katex.renderToString(children, { displayMode: true, throwOnError: false }), [children])
-  return <div className="formula" dangerouslySetInnerHTML={{ __html: html }} />
-}
 
 interface Props {
   step: number
@@ -35,6 +30,7 @@ export default function StepPanel({ step, summary, fit, cLevel, onLevel, degree,
         {step === 2 && <Limiar summary={summary} cLevel={cLevel} onLevel={onLevel} />}
         {step === 3 && <Ajuste summary={summary} fit={fit} degree={degree} onDegree={onDegree} />}
         {step === 4 && <VolumeExpl />}
+        <div className="why"><b>Por que funciona.</b> {s.why}</div>
       </div>
     </div>
   )
@@ -48,11 +44,14 @@ function Leitura({ summary }: { summary: ExamSummary }) {
       <p>Cada fatia é uma <b>função de duas variáveis</b>: para cada pixel (x, y), um número que mede a densidade. O DICOM guarda o valor bruto e a conversão para Hounsfield.</p>
       <Tex>{String.raw`f(x,y) = \text{pixel}\cdot\text{slope} + \text{intercept}`}</Tex>
       <p>Ar ≈ −1000 HU · pulmão ≈ −800 · água 0 · osso &gt; 400.</p>
-      <dl className="meta">
-        {Object.entries(summary.meta).map(([k, v]) => (
-          <div key={k}><dt>{k}</dt><dd>{v.trim()}</dd></div>
-        ))}
-      </dl>
+      <details className="meta-details">
+        <summary>Metadados do DICOM deste exame</summary>
+        <dl className="meta">
+          {Object.entries(summary.meta).map(([k, v]) => (
+            <div key={k}><dt>{k}</dt><dd>{v.trim()}</dd></div>
+          ))}
+        </dl>
+      </details>
     </>
   )
 }

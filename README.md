@@ -77,6 +77,10 @@ npm run dev
 Abre em http://localhost:5173. Tudo roda no navegador: o DICOM é lido e o pipeline
 inteiro é calculado num Web Worker (~2 s por exame).
 
+A página inicial explica as 5 etapas (o que fazemos, a fórmula, por que funciona). Em **Testar a ferramenta**,
+o card **Cálculo ao vivo** mostra cada conta com os números reais: passe o mouse na fatia para escolher o pixel
+(clique para fixar). Etapas 1–3 usam o pixel, a 4 usa a fatia e a 5 o exame inteiro.
+
 Atalhos: **← →** ou roda do mouse trocam de fatia · **1–5** trocam de etapa ·
 na pilha 3D, mover o mouse sobe/desce e arrastar gira.
 
@@ -95,7 +99,8 @@ projeto-calculo/
         │   ├── types.ts        # contrato entre o Worker e a interface
         │   └── ui.ts           # etapas, formatação, animações
         ├── worker.ts           # roda o pipeline fora da thread da interface
-        ├── components/         # Viewer, Stack3D, ProfileChart, ThresholdChart, StepPanel, VolumeCard
+        ├── components/         # Intro (página inicial), CalcCard (cálculo ao vivo), Viewer, Stack3D,
+        │                       # ProfileChart, ThresholdChart, StepPanel, VolumeCard, Tex
         └── App.tsx
 ```
 

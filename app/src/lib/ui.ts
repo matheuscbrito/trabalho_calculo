@@ -1,11 +1,26 @@
 import { useEffect, useRef, useState } from 'react'
 
 export const STEPS = [
-  { n: '01', label: 'Leitura', hint: 'DICOM → f(x, y) em HU' },
-  { n: '02', label: 'Gradiente', hint: '‖∇f‖ acende a borda' },
-  { n: '03', label: 'Curva de nível', hint: 'o gradiente escolhe c*' },
-  { n: '04', label: 'Ajuste', hint: 'mínimo com Lagrange' },
-  { n: '05', label: 'Volume', hint: 'V = ∫ A(z) dz' },
+  {
+    n: '01', label: 'Leitura', hint: 'DICOM → f(x, y) em HU',
+    why: 'Uma função de duas variáveis é uma regra que dá um número para cada ponto (x, y). A tomografia já é isso. Tratar a imagem como f(x, y) libera todas as ferramentas do Cálculo II.',
+  },
+  {
+    n: '02', label: 'Gradiente', hint: '‖∇f‖ acende a borda',
+    why: 'A derivada mede variação. Dentro do pulmão, f quase não muda. Na parede do pulmão, ela salta centenas de HU em poucos milímetros. Por isso ‖∇f‖ só fica grande na borda.',
+  },
+  {
+    n: '03', label: 'Curva de nível', hint: 'o gradiente escolhe c*',
+    why: 'Ao longo de uma curva de nível f é constante, então ∇f é perpendicular a ela e a derivada na direção normal vale ‖∇f‖. A curva que passa bem na borda é a de maior ‖∇f‖ médio.',
+  },
+  {
+    n: '04', label: 'Ajuste', hint: 'mínimo com Lagrange',
+    why: 'O erro E é uma função quadrática dos coeficientes, então o mínimo está onde as derivadas parciais zeram. Com as restrições, vale ∇E paralelo a ∇g (Lagrange), e tudo vira um sistema linear.',
+  },
+  {
+    n: '05', label: 'Volume', hint: 'V = ∫ A(z) dz',
+    why: 'Fatiar e somar é a definição da integral. Com o polinômio, a integral sai exata, termo a termo. A soma de Riemann das fatias serve de conferência.',
+  },
 ] as const
 
 /** Formata números no padrão brasileiro. */
