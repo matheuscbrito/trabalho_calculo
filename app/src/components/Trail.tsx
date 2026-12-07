@@ -4,9 +4,9 @@ import Tex from './Tex'
 /**
  * O caminho do cálculo: as cinco etapas que levam do exame aos bolsões, e o pulmão em 3D no fim.
  * Cada cartão diz para que a etapa serve (goal) e qual ferramenta de Cálculo II ela usa (calc).
- * `onStep` troca o link por uma ação (na página inicial, rolar até a explicação da etapa).
+ * Os cartões ficam lado a lado, ligados por um conector com seta.
  */
-export default function Trail({ onStep, current }: { onStep?: (key: string) => void; current?: string }) {
+export default function Trail({ current }: { current?: string }) {
   const all = [...STEPS, VOO]
   return (
     <ol className="trail">
@@ -23,9 +23,7 @@ export default function Trail({ onStep, current }: { onStep?: (key: string) => v
         )
         return (
           <li key={s.key} className={`${voo ? 'is-voo' : ''}${current === s.key ? ' on' : ''}`}>
-            {onStep && !voo
-              ? <button onClick={() => onStep(s.key)}>{body}</button>
-              : <a href={href}>{body}</a>}
+            <a href={href}>{body}</a>
           </li>
         )
       })}

@@ -10,7 +10,7 @@ export const STEPS = [
   { key: 'curva', n: '02', label: 'Curva de nível', goal: 'Separar o pulmão do corpo', calc: 'Curvas de nível e máximo', tex: String.raw`c^* = \arg\max`, idea: 'O maior gradiente escolhe o limiar', view: 2 },
   { key: 'ajuste', n: '03', label: 'Ajuste', goal: 'Suavizar a área de cada fatia', calc: 'Multiplicadores de Lagrange', tex: String.raw`\nabla E = \lambda \nabla g`, idea: 'Uma curva suave para as áreas, com Lagrange', view: 3 },
   { key: 'volume', n: '04', label: 'Volume', goal: 'Medir o tamanho do pulmão', calc: 'Integral definida', tex: String.raw`\int A(z)\,dz`, idea: 'Somar as fatias é integrar', view: 3 },
-  { key: 'enfisema', n: '05', label: 'Enfisema', goal: 'Achar o ar demais', calc: 'Integral tripla e superfície de nível', tex: String.raw`\iiint \mathbf 1[f \le T]\,dV`, idea: 'Quanto do pulmão virou ar demais', view: 4 },
+  { key: 'enfisema', n: '05', label: 'Enfisema', goal: 'Achar o ar demais', calc: 'Superfície de nível e integral', tex: String.raw`V_{f \le T} / V_P`, idea: 'Quanto do pulmão virou ar demais', view: 4 },
 ] as const
 export type StepKey = (typeof STEPS)[number]['key']
 

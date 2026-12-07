@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { HIST_HI, HIST_LO, LAA_REF, laaRange } from '../lib/emphysema'
 import type { ExamSummary } from '../lib/types'
 import { fmt, useWidth } from '../lib/ui'
@@ -90,12 +90,14 @@ export function CalcEnfisema({ summary, t }: { summary: ExamSummary; t: number }
       <p><b>Por que "ar demais"?</b> O pulmão saudável é uma esponja: ar (−1000 HU) com paredes finas de tecido
         (~0 HU), e a mistura dá em torno de −850 HU. No enfisema as paredes dos alvéolos se rompem, sobra ar
         e a densidade desce para perto de −1000.</p>
-      <p><b>A medida</b> é a fração do pulmão abaixo do limiar T. É uma razão de volumes, e cada volume é uma
-        integral tripla. A região f ≤ T é limitada pela <b>superfície de nível</b> f(x, y, z) = T.</p>
-      <Tex>{String.raw`\%\text{LAA} = \frac{\iiint_P \mathbf{1}[f \le ${t}]\,dV}{\iiint_P dV}
-        \approx \frac{N_{\le T}\,\Delta V}{N_P\,\Delta V}`}</Tex>
+      <p><b>A medida</b> é a fração do pulmão abaixo do limiar T. É uma razão de dois volumes, e cada um sai como na
+        etapa 4: a área em cada fatia, integrada ao longo de z. A região f ≤ T é limitada pela <b>superfície de
+        nível</b> f(x, y, z) = T.</p>
+      <Tex>{String.raw`\%\text{LAA} = \frac{V_{\le T}}{V_P} = \frac{\int A_{\le T}(z)\,dz}{\int A_P(z)\,dz}
+        \approx \frac{\sum_i A_{\le T}(z_i)\,\Delta z}{\sum_i A_P(z_i)\,\Delta z}`}</Tex>
+      <p className="calc-hint">A<sub>≤T</sub>(z) é a área dos pixels da fatia com f ≤ T, dentro do pulmão: número de pixels × Δx Δy.</p>
       <Tex>{String.raw`\begin{aligned}
-        \Delta V &= \Delta x\,\Delta y\,\Delta z = ${tn(summary.dx, 3)} \cdot ${tn(summary.dy, 3)} \cdot ${tn(summary.dz, 1)} = ${tn(dV, 2)}\ \text{mm}^3 \\[2pt]
+        \Delta x\,\Delta y\,\Delta z &= ${tn(summary.dx, 3)} \cdot ${tn(summary.dy, 3)} \cdot ${tn(summary.dz, 1)} = ${tn(dV, 2)}\ \text{mm}^3 \\[2pt]
         \%\text{LAA} &= \frac{${tn(all.low, 0)} \cdot ${tn(dV, 2)}}{${tn(all.lung, 0)} \cdot ${tn(dV, 2)}}
           = \frac{${tn(lowMl, 0)}\ \text{mL}}{${tn(lungMl, 0)}\ \text{mL}} = \mathbf{${tn(all.pct, 1)}\%}
       \end{aligned}`}</Tex>
@@ -128,52 +130,3 @@ export function CalcEnfisema({ summary, t }: { summary: ExamSummary; t: number }
     </>
   )
 }
-
-// ───────────────────────── figura da página inicial ─────────────────────────
-
-const gauss = (x: number, m: number, s: number) => Math.exp(-0.5 * ((x - m) / s) ** 2) / s
-
-/** Ilustração: um pulmão saudável tem o pico perto de −850; o enfisema empurra massa para perto de −1000. */
-export function FigEnfisema() {
-  const [w, setW] = useState(0.08) // fração de pulmão destruído
-  const xs = Array.from({ length: 221 }, (_, k) => -1060 + k * 2.5) // −1060 … −510
-  const dens = (v: number) => (1 - w) * gauss(v, -860, 48) + w * gauss(v, -975, 22)
-  const ys = xs.map(dens)
-  const yMax = Math.max(...xs.map((v) => (1 - 0) * gauss(v, -860, 48) + 0.45 * gauss(v, -975, 22))) * 1.05
-  const X = (v: number) => 30 + ((v - -1060) / 550) * 500
-  const Y = (d: number) => 290 - (d / yMax) * 250
-  const path = xs.map((v, k) => `${k ? 'L' : 'M'}${X(v).toFixed(1)},${Y(ys[k]).toFixed(1)}`).join('')
-  const cut = xs.findIndex((v) => v > -950)
-  const low = xs.slice(0, cut).map((v, k) => `L${X(v).toFixed(1)},${Y(ys[k]).toFixed(1)}`).join('')
-  let below = 0, total = 0
-  xs.forEach((v, k) => { total += ys[k]; if (v <= -950) below += ys[k] })
-  const pct = (100 * below) / total
-
-  return (
-    <div className="fig-box">
-      <svg viewBox="0 0 560 330" className="fig">
-        <text x={30} y={14} className="fig-lbl" fill="var(--text-secondary)">quantos voxels do pulmão têm cada densidade (ilustração)</text>
-        <path d={`${path}L${X(xs.at(-1)!)},${Y(0)}L${X(xs[0])},${Y(0)}Z`} fill="var(--series-ours)" opacity={0.14} />
-        <path d={`M${X(xs[0])},${Y(0)}${low}L${X(xs[cut - 1])},${Y(0)}Z`} fill={EMPH} opacity={0.75} />
-        <path d={path} fill="none" stroke="var(--series-ours)" strokeWidth={2.2} />
-        <line x1={X(-950)} x2={X(-950)} y1={30} y2={Y(0)} stroke={EMPH} strokeDasharray="4 3" />
-        <text x={X(-950) + 6} y={42} className="fig-lbl" fill={EMPH}>−950 HU</text>
-        <text x={X(-860)} y={Y(ys[Math.round((-860 + 1060) / 2.5)]) - 8} className="fig-lbl" textAnchor="middle" fill="var(--text-secondary)">pulmão saudável</text>
-        <line x1={X(xs[0])} x2={X(xs.at(-1)!)} y1={Y(0)} y2={Y(0)} stroke="var(--line-strong)" />
-        {[-1000, -900, -800, -700, -600].map((v) => (
-          <text key={v} x={X(v)} y={Y(0) + 18} className="fig-lbl" textAnchor="middle" fill="var(--text-tertiary)">{v}</text>
-        ))}
-      </svg>
-      <div className="slider">
-        <span>paredes destruídas</span>
-        <input type="range" min={0} max={0.45} step={0.01} value={w} onChange={(e) => setW(Number(e.target.value))} />
-        <span className="val">{Math.round(w * 100)}%</span>
-      </div>
-      <div className="fig-read">
-        <span>abaixo de −950 HU: <b style={{ color: EMPH }}>{fmt(pct, 1)}%</b> do pulmão</span>
-        <span className="muted">{pct >= LAA_REF ? 'faixa de enfisema' : 'faixa normal'}</span>
-      </div>
-    </div>
-  )
-}
-

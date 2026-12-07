@@ -12,7 +12,8 @@
 // e uma segunda textura com a densidade f, para mostrar a fatia da tomografia no corte.
 //
 // Cada bolsão é um componente conexo em 3D do conjunto {f ≤ −950} dentro do pulmão. O volume
-// dele é a integral tripla ∭ dV ≈ N·Δx·Δy·Δz e o centro é o centróide (1/V)∭ (x, y, z) dV.
+// dele é a soma das áreas das fatias vezes a espessura, N·Δx·Δy·Δz, e o centro é o centróide
+// (a média das posições dos voxels).
 
 import type { Volume } from './dicom'
 import { LAA_T } from './emphysema'

@@ -318,7 +318,7 @@ export default function App({ active, focus }: AppProps) {
           <a className="voo-cta" href={HREF.pulmao}>
             <span className="kicker">{VOO.n} · {VOO.label}</span>
             <b>Entrar no pulmão</b>
-            <span>Voe por dentro do exame e visite cada bolsão de enfisema. A câmera anda numa curva r(t), e cada bolsão é uma integral tripla.</span>
+            <span>Voe por dentro do exame e visite cada bolsão de enfisema. A câmera anda numa curva r(t), e para no centróide de cada bolsão.</span>
             <i>→</i>
           </a>
         </main>
