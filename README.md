@@ -1,4 +1,4 @@
-# Volume pulmonar por TC — Cálculo II
+# Dentro do pulmão: enfisema por TC — Cálculo II
 
 Segmentar o pulmão numa tomografia e estimar o volume **só com Cálculo II**
 (derivadas parciais, gradiente, otimização, Lagrange e integral), comparando
@@ -77,9 +77,16 @@ npm run dev
 Abre em http://localhost:5173. Tudo roda no navegador: o DICOM é lido e o pipeline
 inteiro é calculado num Web Worker (~2 s por exame).
 
-Telas: a página inicial explica as 4 etapas com figuras interativas; `#/ferramenta` mostra o volume de um
-paciente sendo somado fatia por fatia; `#/ferramenta/gradiente` (`curva`, `ajuste`, `volume`) abre cada
-etapa em tela própria, com as contas feitas no exame. Setas ← → trocam de fatia.
+Telas (o foco é investigar o enfisema em 3D; cada etapa mostra onde o Cálculo II entra):
+
+- **Página inicial** (`#/`): a pergunta (%LAA), o caminho de 6 etapas da fatia ao bolsão, cada uma com a
+  ferramenta de Cálculo II que usa e uma figura interativa.
+- **Explorar em 3D** (`#/pulmao`): a tela principal. Voo pelos bolsões de enfisema; o painel mostra como o
+  cálculo chega até ali (com link para cada etapa), o volume de cada bolsão como integral tripla, o centróide,
+  a curva r(t) da câmera e um botão que abre o bolsão na fatia da tomografia.
+- **Passo a passo** (`#/passos`): visão geral do exame (volume somado fatia por fatia) e `#/passos/gradiente`
+  (`curva`, `ajuste`, `volume`, `enfisema`) com cada etapa em tela própria e as contas feitas no exame.
+  Setas ← → trocam de fatia. Os endereços antigos `#/ferramenta…` continuam funcionando.
 
 ## Estrutura
 

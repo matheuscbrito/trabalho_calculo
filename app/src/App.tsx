@@ -5,6 +5,7 @@ import ProfileChart from './components/ProfileChart'
 import Stack3D from './components/Stack3D'
 import ThresholdChart from './components/ThresholdChart'
 import Tex from './components/Tex'
+import Trail from './components/Trail'
 import Lung3D from './components/Lung3D'
 import Viewer from './components/Viewer'
 import VolumeCard from './components/VolumeCard'
@@ -12,7 +13,7 @@ import { DATA_URL } from './lib/data'
 import type { ExamFiles } from './lib/dicom'
 import { evalPoly, type Fit } from './lib/pipeline'
 import type { ExamSummary, FromWorker, SliceData, Stage, ToWorker } from './lib/types'
-import { fmt, STEPS, type StepKey } from './lib/ui'
+import { fmt, HREF, STEPS, VOO, type StepKey } from './lib/ui'
 import type { Volume3D } from './lib/volume3d'
 
 const STAGE_LABEL: Record<Stage, string> = {
@@ -146,12 +147,13 @@ export default function App({ active, focus }: AppProps) {
     send({ type: 'load', exam })
   }, [examId, exams])
 
-  // O volume 3D só é montado quando alguém abre a tela do voo (leva alguns segundos)
+  // O pulmão em 3D é a tela principal: já é montado enquanto se lê a página inicial ou ao abrir o voo.
+  // Nas telas das fatias espera, porque o worker é um só e as fatias pedidas ficariam na fila.
   useEffect(() => {
-    if (focus !== 'voo' || !summary || vol3d?.examId === summary.id || v3Pending.current === summary.id) return
+    if ((active && focus !== 'voo') || !summary || vol3d?.examId === summary.id || v3Pending.current === summary.id) return
     v3Pending.current = summary.id
     send({ type: 'volume3d' })
-  }, [focus, summary, vol3d])
+  }, [active, focus, summary, vol3d])
 
   const goSlice = useCallback((i: number) => {
     if (!summary) return
@@ -171,6 +173,12 @@ export default function App({ active, focus }: AppProps) {
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
   }, [slice, goSlice, active, focus])
+
+  // Do 3D para a tomografia: abre a etapa do enfisema na fatia do bolsão
+  const openSlice = useCallback((i: number) => {
+    goSlice(i)
+    location.hash = HREF.step('enfisema')
+  }, [goSlice])
 
   const onDegree = (d: number) => { setDegree(d); send({ type: 'fit', degree: d }) }
 
@@ -234,11 +242,11 @@ export default function App({ active, focus }: AppProps) {
   return (
     <div className="app">
       <header className="topbar">
-        {focus ? (
-          <a className="back" href="#/ferramenta">← Voltar ao volume</a>
-        ) : (
-          <a className="brand" href="#/"><img src="/favicon.svg" alt="" width={26} height={26} />Volume pulmonar <span>· Cálculo II</span></a>
-        )}
+        <a className="brand" href={HREF.home}><img src="/favicon.svg" alt="" width={26} height={26} />Dentro do pulmão <span>· Cálculo II</span></a>
+        <nav className="modes" aria-label="Telas">
+          <a href={HREF.pulmao} className={focus === 'voo' ? 'on is-voo' : ''}><span className="dot" />Explorar em 3D</a>
+          <a href={HREF.passos} className={focus !== 'voo' ? 'on' : ''}>Passo a passo do cálculo</a>
+        </nav>
         <div className="patients">
           {exams.map((e, k) => (
             <button key={e.id} className={`chip${e.id === examId ? ' active' : ''}`} onClick={() => setExamId(e.id)}>
@@ -252,11 +260,24 @@ export default function App({ active, focus }: AppProps) {
 
       {focus === 'voo' ? (
         <main className="page voo-page" key="voo">
-          <Lung3D data={summary && vol3d?.examId === summary.id ? vol3d : null}
+          <Lung3D data={summary && vol3d?.examId === summary.id ? vol3d : null} lungL={fit?.volume ?? null} onOpenSlice={openSlice}
             loading={error ? 'Erro' : !summary ? STAGE_LABEL[progress.stage] : 'Montando o pulmão em 3D'} />
         </main>
       ) : focus === null ? (
         <main className="page" key="main">
+          <div className="page-head">
+            <div className="kicker">Passo a passo</div>
+            <h1>Do exame ao enfisema</h1>
+            <p>Cada etapa usa uma ferramenta de Cálculo II, e cada uma prepara a seguinte: a borda separa o pulmão, o pulmão
+              tem um volume, e dentro dele procuramos o ar demais. No fim, os bolsões viram objetos em 3D que dá para visitar.
+              Clique numa etapa para ver as contas feitas neste exame.</p>
+          </div>
+          <Trail />
+
+          <div className="section-head">
+            <h2>O exame</h2>
+            <p>A tomografia é uma pilha de fatias: uma função f(x, y, z) com a densidade em cada ponto. Aqui o volume é somado fatia por fatia.</p>
+          </div>
           <div className="main-grid">
             <div className="card stack-card">
               <div className="card-title"><h3>O exame em 3D</h3><span className="aside">{summary ? `${summary.zs.length} fatias` : ''}</span></div>
@@ -294,40 +315,30 @@ export default function App({ active, focus }: AppProps) {
             </div>
           )}
 
-          <a className="voo-cta" href="#/ferramenta/voo">
-            <span className="kicker">06 · Em 3D</span>
+          <a className="voo-cta" href={HREF.pulmao}>
+            <span className="kicker">{VOO.n} · {VOO.label}</span>
             <b>Entrar no pulmão</b>
             <span>Voe por dentro do exame e visite cada bolsão de enfisema. A câmera anda numa curva r(t), e cada bolsão é uma integral tripla.</span>
             <i>→</i>
           </a>
-
-          <section className="deeper">
-            <h2>Por dentro do cálculo</h2>
-            <p>Cada etapa em tela própria, com as contas feitas neste exame.</p>
-            <div className="deeper-grid">
-              {STEPS.map((s) => (
-                <a key={s.key} className="deeper-card" href={`#/ferramenta/${s.key}`}>
-                  <span className="n">{s.n}</span>
-                  <b>{s.label}</b>
-                  <span>{s.idea}</span>
-                  <i>→</i>
-                </a>
-              ))}
-            </div>
-          </section>
         </main>
       ) : (
         <main className="page focus" key={focus}>
           <nav className="focus-steps">
+            <a href={HREF.passos}>Visão geral</a>
             {STEPS.map((s) => (
-              <a key={s.key} href={`#/ferramenta/${s.key}`} className={s.key === focus ? 'on' : ''}>
+              <a key={s.key} href={HREF.step(s.key)} className={s.key === focus ? 'on' : ''}>
                 <span className="n">{s.n}</span>{s.label}
               </a>
             ))}
+            <a href={HREF.pulmao} className="is-voo"><span className="n">{VOO.n}</span>{VOO.label}</a>
           </nav>
           <div className="focus-head">
+            <div className="kicker">Etapa {STEPS[fi].n} · {STEPS[fi].goal}</div>
             <h1>{STEPS[fi].label}</h1>
+            <div className="calc-tag">Cálculo II · {STEPS[fi].calc}</div>
             <p>{FOCUS_TEXT[focus]}</p>
+            <p className="why"><b>Por que importa para o enfisema:</b> {FOCUS_WHY[focus]}</p>
           </div>
 
           <div className="focus-grid">
@@ -403,8 +414,10 @@ export default function App({ active, focus }: AppProps) {
           </div>
 
           <nav className="focus-nav">
-            {fi > 0 ? <a href={`#/ferramenta/${STEPS[fi - 1].key}`}>← {STEPS[fi - 1].label}</a> : <a href="#/ferramenta">← Volume</a>}
-            {fi < STEPS.length - 1 ? <a href={`#/ferramenta/${STEPS[fi + 1].key}`}>{STEPS[fi + 1].label} →</a> : <a href="#/ferramenta/voo">Entrar no pulmão em 3D →</a>}
+            {fi > 0 ? <a href={HREF.step(STEPS[fi - 1].key)}>← {STEPS[fi - 1].n} · {STEPS[fi - 1].label}</a> : <a href={HREF.passos}>← Visão geral</a>}
+            {fi < STEPS.length - 1
+              ? <a href={HREF.step(STEPS[fi + 1].key)}>{STEPS[fi + 1].n} · {STEPS[fi + 1].label} →</a>
+              : <a className="to-voo" href={HREF.pulmao}>{VOO.n} · Ver os bolsões em 3D →</a>}
           </nav>
         </main>
       )}
@@ -418,6 +431,14 @@ const FOCUS_TEXT: Record<StepKey, ReactNode> = {
   ajuste: <>Cada ponto é a área de uma fatia. A curva verde é o polinômio de menor erro com área zero nas pontas, achado com multiplicadores de Lagrange.</>,
   volume: <>A integral do polinômio dá o volume. A soma de Riemann das fatias (área × espessura) confere o resultado.</>,
   enfisema: <>Com o pulmão separado, olhamos a densidade de dentro dele. No enfisema as paredes dos alvéolos se rompem e sobra ar: o tecido fica com densidade de ar quase puro. A fração do pulmão abaixo de −950 HU (%LAA-950) mede quanto.</>,
+}
+
+const FOCUS_WHY: Record<StepKey, ReactNode> = {
+  gradiente: <>o enfisema só se mede dentro do pulmão, e para isso primeiro é preciso saber onde ele termina. É a borda que o gradiente acende.</>,
+  curva: <>a curva f = c* é o contorno do pulmão P. Tudo o que vem depois (o volume, o %LAA e os bolsões em 3D) acontece dentro de P.</>,
+  ajuste: <>a área de cada fatia vira uma função suave A(z), que é o que integramos para medir o pulmão.</>,
+  volume: <>o volume do pulmão é o denominador do %LAA. O enfisema é medido como uma fração dele.</>,
+  enfisema: <>os voxels laranja, agrupados em três dimensões, são os bolsões que se visitam no pulmão em 3D.</>,
 }
 
 function FocusCalc({ focus, summary, fit, data, probe, pinned, cLevel, slice, laaT }: {

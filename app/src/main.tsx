@@ -6,15 +6,20 @@ import App from './App'
 import Intro from './components/Intro'
 import { STEPS, type StepKey } from './lib/ui'
 
-// Rotas por hash: "#/ferramenta" é a tela do volume; "#/ferramenta/gradiente" (curva, ajuste, volume)
-// abre uma etapa em tela própria; qualquer outra coisa é a página inicial.
+// Rotas por hash:
+//   "#/pulmao"            o pulmão em 3D, a tela principal (voar pelos bolsões de enfisema)
+//   "#/passos"            visão geral do exame, com o caminho do cálculo
+//   "#/passos/gradiente"  uma etapa em tela própria (curva, ajuste, volume, enfisema)
+//   qualquer outra coisa  a página inicial
+// Os endereços antigos ("#/ferramenta", "#/ferramenta/voo", "#/ferramenta/<etapa>") continuam valendo.
 type Route = { tool: boolean; focus: StepKey | 'voo' | null }
 
 function readRoute(): Route {
-  const m = location.hash.match(/^#\/ferramenta(?:\/(\w+))?/)
+  const h = location.hash
+  if (/^#\/(pulmao|ferramenta\/voo)\b/.test(h)) return { tool: true, focus: 'voo' }
+  const m = h.match(/^#\/(?:passos|ferramenta)(?:\/(\w+))?/)
   if (!m) return { tool: false, focus: null }
-  const focus = m[1] === 'voo' ? 'voo' : STEPS.find((s) => s.key === m[1])?.key ?? null
-  return { tool: true, focus }
+  return { tool: true, focus: STEPS.find((s) => s.key === m[1])?.key ?? null }
 }
 
 function Root() {
@@ -34,7 +39,7 @@ function Root() {
   return (
     <>
       {!route.tool && <Intro />}
-      {/* A ferramenta fica montada mesmo escondida: o primeiro exame já carrega enquanto se lê a página inicial. */}
+      {/* A ferramenta fica montada mesmo escondida: o primeiro exame (e o pulmão em 3D) já carregam enquanto se lê a página inicial. */}
       <div style={{ display: route.tool ? undefined : 'none' }}>
         <App active={route.tool} focus={route.focus} />
       </div>

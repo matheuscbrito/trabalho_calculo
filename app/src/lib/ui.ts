@@ -1,14 +1,29 @@
 import { useEffect, useRef, useState } from 'react'
 
-/** As etapas do cálculo. `view` é o modo da fatia no Viewer (1 gradiente, 2 curva, 3 máscara, 4 enfisema). */
+/**
+ * As etapas do cálculo, na ordem em que levam do exame até os bolsões de enfisema em 3D.
+ * `goal` diz para que a etapa serve; `calc` diz qual ferramenta de Cálculo II ela usa.
+ * `view` é o modo da fatia no Viewer (1 gradiente, 2 curva, 3 máscara, 4 enfisema).
+ */
 export const STEPS = [
-  { key: 'gradiente', n: '01', label: 'Gradiente', idea: 'A borda é onde a imagem muda mais rápido', view: 1 },
-  { key: 'curva', n: '02', label: 'Curva de nível', idea: 'O maior gradiente escolhe o limiar', view: 2 },
-  { key: 'ajuste', n: '03', label: 'Ajuste', idea: 'Uma curva suave para as áreas, com Lagrange', view: 3 },
-  { key: 'volume', n: '04', label: 'Volume', idea: 'Somar as fatias é integrar', view: 3 },
-  { key: 'enfisema', n: '05', label: 'Enfisema', idea: 'Quanto do pulmão virou ar demais', view: 4 },
+  { key: 'gradiente', n: '01', label: 'Gradiente', goal: 'Achar a borda do pulmão', calc: 'Derivadas parciais', tex: String.raw`\nabla f`, idea: 'A borda é onde a imagem muda mais rápido', view: 1 },
+  { key: 'curva', n: '02', label: 'Curva de nível', goal: 'Separar o pulmão do corpo', calc: 'Curvas de nível e máximo', tex: String.raw`c^* = \arg\max`, idea: 'O maior gradiente escolhe o limiar', view: 2 },
+  { key: 'ajuste', n: '03', label: 'Ajuste', goal: 'Suavizar a área de cada fatia', calc: 'Multiplicadores de Lagrange', tex: String.raw`\nabla E = \lambda \nabla g`, idea: 'Uma curva suave para as áreas, com Lagrange', view: 3 },
+  { key: 'volume', n: '04', label: 'Volume', goal: 'Medir o tamanho do pulmão', calc: 'Integral definida', tex: String.raw`\int A(z)\,dz`, idea: 'Somar as fatias é integrar', view: 3 },
+  { key: 'enfisema', n: '05', label: 'Enfisema', goal: 'Achar o ar demais', calc: 'Integral tripla e superfície de nível', tex: String.raw`\iiint \mathbf 1[f \le T]\,dV`, idea: 'Quanto do pulmão virou ar demais', view: 4 },
 ] as const
 export type StepKey = (typeof STEPS)[number]['key']
+
+/** A última parada do caminho: o pulmão em 3D, onde se visita cada bolsão. */
+export const VOO = { key: 'voo', n: '06', label: 'Em 3D', goal: 'Visitar cada bolsão', calc: 'Curvas no espaço e centróide', tex: String.raw`\vec r(t)`, idea: 'Voar até cada bolsão de enfisema' } as const
+
+/** Endereços das telas (rotas por hash). */
+export const HREF = {
+  home: '#/',
+  pulmao: '#/pulmao',
+  passos: '#/passos',
+  step: (k: StepKey) => `#/passos/${k}`,
+}
 
 /** Formata números no padrão brasileiro. */
 export const fmt = (v: number, digits = 2) =>

@@ -1,6 +1,6 @@
 import { LAA_T, laaRange } from '../lib/emphysema'
 import type { ExamSummary } from '../lib/types'
-import { fmt, useTween } from '../lib/ui'
+import { fmt, HREF, useTween } from '../lib/ui'
 
 interface Props {
   summary: ExamSummary
@@ -24,7 +24,7 @@ export default function VolumeCard({ summary, fitVolume, running, sliceLabel, on
       <div className={`vc-compare${done ? ' show' : ''}`}>
         <div><span className="sw" style={{ background: 'var(--series-gt)' }} />Especialista <b>{fmt(gt, 2)} L</b></div>
         <div>Diferença <b>{err > 0 ? '+' : ''}{fmt(err, 1)}%</b></div>
-        <a className="vc-emph" href="#/ferramenta/enfisema">
+        <a className="vc-emph" href={HREF.step('enfisema')}>
           <span className="sw" style={{ background: '#ff7a3c' }} />Enfisema (%LAA-950) <b>{fmt(laaRange(summary.emphysema, LAA_T).pct, 1)}%</b>
         </a>
       </div>

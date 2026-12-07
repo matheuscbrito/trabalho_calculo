@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { add, flightAt, makeFlight, mul, norm, sub, len, type Flight, type FlightState } from '../lib/flight'
 import { cameraBasis, LungRenderer, project, type Camera } from '../lib/render3d'
-import { fmt } from '../lib/ui'
+import { fmt, HREF, STEPS, VOO } from '../lib/ui'
 import { MIN_CM3, type Cluster, type V3, type Volume3D } from '../lib/volume3d'
 import Tex, { tn } from './Tex'
 
@@ -24,7 +24,12 @@ interface Orbit { target: V3; dist: number; az: number; el: number }
 const orbitPos = (o: Orbit): V3 => add(o.target, mul([Math.cos(o.el) * Math.cos(o.az), Math.cos(o.el) * Math.sin(o.az), Math.sin(o.el)], o.dist))
 
 /** O pulmão em 3D: girar por fora, voar por dentro e visitar cada bolsão de enfisema. */
-export default function Lung3D({ data, loading }: { data: Volume3D | null; loading: string | null }) {
+export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
+  data: Volume3D | null
+  loading: string | null
+  lungL: number | null // volume do pulmão pela integral de A(z) (etapa 4), em litros
+  onOpenSlice: (index: number) => void // abre a fatia (base 0) na etapa do enfisema
+}) {
   const rootRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const tagRefs = useRef<(HTMLButtonElement | null)[]>([])
@@ -439,7 +444,8 @@ export default function Lung3D({ data, loading }: { data: Volume3D | null; loadi
       </div>
 
       <div className="voo-title">
-        <h1>Dentro do pulmão</h1>
+        <div className="kicker">{VOO.n} · {VOO.goal}</div>
+        <h1>Bolsões de enfisema</h1>
         {data && (
           <p>
             <b>{data.clusters.length}</b> {data.clusters.length === 1 ? 'bolsão' : 'bolsões'} de enfisema · <b>{fmt(data.lowCm3, 0)} cm³</b> com f ≤ −950 HU · <b>{fmt(laa, 1)}%</b> do pulmão
@@ -468,8 +474,8 @@ export default function Lung3D({ data, loading }: { data: Volume3D | null; loadi
       {data && (
         <div className="voo-panel voo-math" key={flying ? 'curva' : selected ? `b${selected.id}` : 'nivel'}>
           {flying && hud.fs ? <CurveCard fs={hud.fs} legs={hud.legs} />
-            : selected ? <ClusterCard cl={selected} data={data} />
-            : <LevelCard data={data} hovered={hovered} />}
+            : selected ? <ClusterCard cl={selected} data={data} onOpenSlice={onOpenSlice} />
+            : <LevelCard data={data} hovered={hovered} lungL={lungL} />}
         </div>
       )}
 
@@ -526,14 +532,45 @@ export default function Lung3D({ data, loading }: { data: Volume3D | null; loadi
   )
 }
 
-/** Sem nada selecionado: a superfície de nível e a normal pelo gradiente. */
-function LevelCard({ data, hovered }: { data: Volume3D; hovered: Cluster | null }) {
+const stepHref = (k: (typeof STEPS)[number]['key']) => HREF.step(k)
+
+/** Sem nada selecionado: o caminho do cálculo até as bolhas, e a superfície de nível. */
+function LevelCard({ data, hovered, lungL }: { data: Volume3D; hovered: Cluster | null; lungL: number | null }) {
+  const laa = (100 * data.lowCm3) / data.lungCm3
+  const chain: { k: (typeof STEPS)[number]['key']; tex: string; text: string }[] = [
+    { k: 'gradiente', tex: String.raw`\|\nabla f\|`, text: 'acende a parede do pulmão' },
+    { k: 'curva', tex: String.raw`f = c^*`, text: 'contorna o pulmão P' },
+    { k: 'ajuste', tex: String.raw`\min E`, text: 'suaviza a área A(z), com Lagrange' },
+    { k: 'volume', tex: String.raw`\textstyle\int A\,dz`, text: lungL ? `mede o pulmão: ${fmt(lungL, 2)} L` : 'mede o pulmão' },
+    { k: 'enfisema', tex: String.raw`f \le -950`, text: `ar demais: ${fmt(laa, 1)}% do pulmão` },
+  ]
   return (
     <>
-      <div className="voo-panel-h">Superfície de nível <span>f(x, y, z) = −950</span></div>
+      <div className="voo-panel-h">Como o cálculo chega aqui <span>clique para ver a conta</span></div>
+      <ol className="chain">
+        {chain.map((c) => {
+          const s = STEPS.find((x) => x.key === c.k)!
+          return (
+            <li key={c.k}>
+              <a href={stepHref(c.k)}>
+                <span className="n">{s.n}</span>
+                <span className="what"><b>{s.label}</b> {c.text}</span>
+                <Tex inline className="t-tex">{c.tex}</Tex>
+              </a>
+            </li>
+          )
+        })}
+        <li className="here">
+          <span className="n">{VOO.n}</span>
+          <span className="what"><b>Bolsões</b> cada pedaço conexo de f ≤ −950 em 3D</span>
+          <Tex inline className="t-tex">{String.raw`\iiint_B dV`}</Tex>
+        </li>
+      </ol>
+
+      <div className="voo-panel-h sub">Superfície de nível <span>f(x, y, z) = −950</span></div>
       <p>Cada bolha laranja é uma região onde a densidade fica abaixo de −950 HU, separada do resto do pulmão pela superfície de nível:</p>
       <Tex className="formula slim">{String.raw`B = \{(x,y,z) \in P : f(x,y,z) \le -950\}`}</Tex>
-      <p>Para iluminar cada ponto da superfície, a normal vem do gradiente, como na etapa 1, agora com três variáveis:</p>
+      <p>Para iluminar cada ponto da superfície, a normal vem do gradiente, como na etapa 01, agora com três variáveis:</p>
       <Tex className="formula slim">{String.raw`\vec n = -\frac{\nabla F}{\|\nabla F\|},\quad \nabla F = \left(\tfrac{\partial F}{\partial x}, \tfrac{\partial F}{\partial y}, \tfrac{\partial F}{\partial z}\right)`}</Tex>
       <p className="muted small">
         {hovered
@@ -545,10 +582,13 @@ function LevelCard({ data, hovered }: { data: Volume3D; hovered: Cluster | null 
 }
 
 /** Um bolsão: volume como integral tripla e centróide. */
-function ClusterCard({ cl, data }: { cl: Cluster; data: Volume3D }) {
+function ClusterCard({ cl, data, onOpenSlice }: { cl: Cluster; data: Volume3D; onOpenSlice: (i: number) => void }) {
   const [dx, dy, dz] = data.vox
   const vMm3 = dx * dy * dz
   const c = useMemo(() => cl.c.map((v) => v) as V3, [cl])
+  // fatia do exame que passa pelo centróide (base 0), a mesma conta do rótulo do corte
+  const centerSlice = data.k0 + Math.max(0, Math.round(cl.c[2] / data.vox[2] - 0.5))
+  const frac = (100 * cl.volumeCm3) / data.lungCm3
   return (
     <>
       <div className="voo-panel-h col">Bolsão {cl.id}<span>pulmão {cl.side} · terço {cl.level} · fatias {cl.slices[0]} a {cl.slices[1]}</span></div>
@@ -557,10 +597,15 @@ function ClusterCard({ cl, data }: { cl: Cluster; data: Volume3D }) {
       <Tex className="formula slim">{String.raw`\begin{aligned} V &= \iiint_B dV \approx N\,\Delta x\,\Delta y\,\Delta z \\ &= ${cl.voxels.toLocaleString('pt-BR').replace(/\./g, '\\,')} \times ${tn(vMm3, 2)}\ \text{mm}^3 \end{aligned}`}</Tex>
       <p>O centro é o centróide, a média de x, y e z ponderada pelo volume:</p>
       <Tex className="formula slim">{String.raw`\begin{aligned} \bar x &= \frac{1}{V}\iiint_B x\,dV \\ (\bar x, \bar y, \bar z) &= (${tn(c[0], 0)},\ ${tn(c[1], 0)},\ ${tn(c[2], 0)})\ \text{mm} \end{aligned}`}</Tex>
+      <p>Comparado ao pulmão inteiro (a mesma razão de integrais do %LAA, só que para um bolsão):</p>
+      <Tex className="formula slim">{String.raw`\frac{V_B}{V_P} = \frac{${tn(cl.volumeCm3, 1)}\ \text{cm}^3}{${tn(data.lungCm3, 0)}\ \text{cm}^3} = ${tn(frac, frac < 0.1 ? 3 : 2)}\%`}</Tex>
       <div className="voo-facts">
         <div><span>densidade média</span><b>{fmt(cl.meanHu, 0)} HU</b></div>
         <div><span>esfera de mesmo volume</span><b>r = {fmt(cl.r, 1)} mm</b></div>
       </div>
+      <button className="vbtn see-slice" onClick={() => onOpenSlice(centerSlice)}>
+        Ver na tomografia · fatia {centerSlice + 1} <span>→</span>
+      </button>
     </>
   )
 }
