@@ -74,10 +74,33 @@ export class Spline {
   }
 }
 
-/** Um voo: a posição segue uma spline, o olhar segue outra (os alvos), com paradas. */
+/**
+ * Gira a direção a até b pelo menor ângulo (interpolação esférica): v(k) = sen((1−k)θ)/sen θ · a + sen(kθ)/sen θ · b.
+ * A câmera nunca olha para o lado errado no meio do giro.
+ */
+export function slerp(a: V3, b: V3, k: number): V3 {
+  const c = Math.max(-1, Math.min(1, dot(a, b)))
+  const th = Math.acos(c)
+  if (th < 1e-4) return norm(lerp(a, b, k))
+  if (Math.PI - th < 1e-3) {
+    // direções opostas: gira em torno do eixo vertical (ou de x, se a já for vertical)
+    let ax: V3 = [a[1], -a[0], 0] // a × z
+    if (len(ax) < 1e-3) ax = [0, a[2], -a[1]]
+    const m = norm(ax)
+    const mid = norm([a[1] * m[2] - a[2] * m[1], a[2] * m[0] - a[0] * m[2], a[0] * m[1] - a[1] * m[0]])
+    return k < 0.5 ? slerp(a, mid, k * 2) : slerp(mid, b, k * 2 - 1)
+  }
+  const s = Math.sin(th)
+  const wa = Math.sin((1 - k) * th) / s, wb = Math.sin(k * th) / s
+  return norm([a[0] * wa + b[0] * wb, a[1] * wa + b[1] * wb, a[2] * wa + b[2] * wb])
+}
+
+/** Um voo: a posição segue uma spline; o olhar gira direto da direção de um ponto para a do seguinte. */
 export interface Flight {
   path: Spline
   looks: Spline
+  dirs: V3[] // para onde a câmera olha em cada ponto do caminho (unitário)
+  lookPts: V3[] // o ponto para onde ela olha em cada ponto do caminho
   legs: { travel: number; dwell: number }[] // segundos por trecho
   stops: number[] // bolsão em que se para ao fim de cada trecho (0 = nenhum)
 }
@@ -101,14 +124,15 @@ const ease = (x: number) => (1 - Math.cos(Math.PI * x)) / 2 // começa e termina
 const easeD = (x: number) => (Math.PI / 2) * Math.sin(Math.PI * x)
 
 /** Monta o voo: duração de cada trecho proporcional ao comprimento dele. */
-export function makeFlight(points: V3[], looks: V3[], stops: number[], { speed = 95, dwell = 2.6, minTravel = 1.6, dwells }: { speed?: number; dwell?: number; minTravel?: number; dwells?: number[] } = {}): Flight {
+export function makeFlight(points: V3[], looks: V3[], stops: number[], { speed = 95, dwell = 2.6, minTravel = 1.6, maxTravel = Infinity, dwells }: { speed?: number; dwell?: number; minTravel?: number; maxTravel?: number; dwells?: number[] } = {}): Flight {
   const path = new Spline(points)
   const lk = new Spline(looks)
   const legs = path.lengths.map((L, i) => ({
-    travel: Math.max(minTravel, 0.9 + L / speed),
+    travel: Math.min(maxTravel, Math.max(minTravel, 0.9 + L / speed)),
     dwell: dwells?.[i] ?? (stops[i] ? dwell : 0),
   }))
-  return { path, looks: lk, legs, stops }
+  const dirs = points.map((p, i) => norm(sub(looks[i], p)))
+  return { path, looks: lk, dirs, lookPts: looks, legs, stops }
 }
 
 export function flightAt(f: Flight, time: number): FlightState {
@@ -121,11 +145,11 @@ export function flightAt(f: Flight, time: number): FlightState {
       const s = L * ease(x)
       const u = f.path.uAt(i, s)
       const pos = f.path.at(i, u)
-      const target = f.looks.at(i, u)
-      let fwd = norm(sub(target, pos))
-      // no meio do trecho a câmera olha um pouco para a frente (r′), como num voo de verdade
-      const T = f.path.deriv(i, u)
-      if (len(T) > 1e-6) fwd = norm(lerp(fwd, norm(T), 0.55 * Math.sin(Math.PI * x) ** 2))
+      // o olhar gira pelo menor ângulo da direção inicial até o alvo do trecho, e daí em diante continua
+      // mirando nele enquanto a câmera anda: o alvo não sai da tela e a câmera nunca olha para trás
+      const k = Math.min(1, x / 0.6)
+      const aim = sub(f.lookPts[i + 1], pos)
+      const fwd = slerp(f.dirs[i], len(aim) > 1e-3 ? norm(aim) : f.dirs[i + 1], k * k * (3 - 2 * k))
       return {
         pos, fwd, leg: i, u, s, L,
         speed: x < 1 ? (L * easeD(x)) / travel : 0,

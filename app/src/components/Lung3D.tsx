@@ -186,9 +186,9 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
 
   // ── Voos ──
   const startFlight = useCallback((points: V3[], looks: V3[], stops: number[], after: 'free' | 'orbit', tour: boolean, dwells?: number[],
-    lookAround: boolean[] = [], { lens = [] as Lens[], speed }: { lens?: Lens[]; speed?: number } = {}) => {
+    lookAround: boolean[] = [], { lens = [] as Lens[], speed, maxTravel }: { lens?: Lens[]; speed?: number; maxTravel?: number } = {}) => {
     const s = S.current
-    s.flight = makeFlight(points, looks, stops, { dwells, speed })
+    s.flight = makeFlight(points, looks, stops, { dwells, speed, maxTravel, minTravel: maxTravel ? 1.1 : 1.6 })
     s.lookAround = lookAround
     s.lensLegs = lens
     s.ft = 0
@@ -234,7 +234,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     const vp = viewpoint(cl, from)
     if (len(sub(vp, from)) > 8) { points.push(vp); looks.push(cl.c); stops.push(cl.id); dwells.push(0.35); lens.push(null) }
     points.push(cl.inner); looks.push(inLook(cl, vp)); stops.push(cl.id); dwells.push(0); lens.push('in')
-    startFlight(points, looks, stops, 'free', false, dwells, [], { lens, speed: 160 })
+    startFlight(points, looks, stops, 'free', false, dwells, [], { lens, speed: 160, maxTravel: 2.4 })
   }, [data, startFlight])
 
   // Sair do bolsão: a câmera recua pela direção de onde olha e para do lado de fora, olhando para ele
@@ -244,7 +244,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     if (!cl) return
     const d = Math.max(22, Math.min(95, cl.r * 3.2 + 18))
     const vp = add(cl.c, mul(s.fwd, -d))
-    startFlight([s.pos, vp], [add(s.pos, mul(s.fwd, 80)), cl.c], [cl.id], 'free', false, [0], [], { lens: ['out'], speed: 120 })
+    startFlight([s.pos, vp], [add(s.pos, mul(s.fwd, 80)), cl.c], [cl.id], 'free', false, [0], [], { lens: ['out'], speed: 120, maxTravel: 2.2 })
   }, [data, startFlight])
 
   const flyHome = useCallback(() => {
@@ -252,14 +252,14 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     s.sel = 0
     setSel(0)
     s.orbit = { ...s.home }
-    startFlight([s.pos, orbitPos(s.home)], [add(s.pos, mul(s.fwd, 80)), s.home.target], [0], 'orbit', false, undefined, [], { lens: [s.inK > 0.5 ? 'out' : null] })
+    startFlight([s.pos, orbitPos(s.home)], [add(s.pos, mul(s.fwd, 80)), s.home.target], [0], 'orbit', false, undefined, [], { lens: [s.inK > 0.5 ? 'out' : null], speed: 260, maxTravel: 2.6 })
   }, [startFlight])
 
   // Voa até uma órbita (para mostrar a face do corte de frente)
   const flyOrbit = useCallback((o: Orbit) => {
     const s = S.current
     s.orbit = { ...o }
-    startFlight([s.pos, orbitPos(o)], [add(s.pos, mul(s.fwd, 80)), o.target], [0], 'orbit', false, undefined, [], { lens: [s.inK > 0.5 ? 'out' : null], speed: 260 })
+    startFlight([s.pos, orbitPos(o)], [add(s.pos, mul(s.fwd, 80)), o.target], [0], 'orbit', false, undefined, [], { lens: [s.inK > 0.5 ? 'out' : null], speed: 260, maxTravel: 2.6 })
   }, [startFlight])
 
   const tour = useCallback(() => {
@@ -320,7 +320,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     else if (s.mode === 'orbit') {
       // entra no pulmão: voa até o centro, olhando para a frente
       const c = s.home.target
-      startFlight([s.pos, add(c, [0, -40, 10])], [add(s.pos, mul(s.fwd, 80)), add(c, [0, 60, 0])], [0], 'free', false)
+      startFlight([s.pos, add(c, [0, -40, 10])], [add(s.pos, mul(s.fwd, 80)), add(c, [0, 60, 0])], [0], 'free', false, undefined, [], { speed: 200, maxTravel: 2.6 })
     }
   }
 
@@ -348,6 +348,11 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     if (s.mode !== 'flight') return
     s.paused = !s.paused
     setHud((h) => ({ ...h, paused: s.paused }))
+  }, [])
+
+  const deselect = useCallback(() => {
+    S.current.sel = 0
+    setSel(0)
   }, [])
 
   // ── Seleção por clique no desenho: anda pelo raio até achar um bolsão ──
@@ -421,6 +426,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
         const id = pick(e.clientX, e.clientY)
         const cl = data.clusters.find((c) => c.id === id)
         if (cl) flyTo(cl)
+        else if (s.mode !== 'flight' && s.inK < 0.5) deselect() // clique no vazio: tira a seleção
       }
       drag = null
     }
@@ -441,6 +447,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
         return
       }
       if (k === 'escape' && s.mode === 'flight') { stopFlight('free'); return }
+      if (k === 'escape' && s.inK < 0.5) { deselect(); return }
       if (MOVE.has(k)) {
         e.preventDefault()
         if (s.mode === 'flight') stopFlight('free')
@@ -476,7 +483,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
       root.removeEventListener('pointerleave', leave)
       cancelAnimationFrame(hoverRaf)
     }
-  }, [data, pick, flyTo, stopFlight, togglePause])
+  }, [data, pick, flyTo, stopFlight, togglePause, deselect])
 
   // ── Laço de desenho ──
   useEffect(() => {
@@ -587,23 +594,29 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
       }
       // Parado: um quadro em resolução cheia, e nada mais até algo mudar. Em movimento: resolução
       // automática, medindo quanto a placa de vídeo leva de verdade a cada 30 quadros.
-      const key = [cam.pos, cam.fwd].flat().map((v) => v.toFixed(3)).join() +
-        `|${cam.fovY.toFixed(4)}|${s.sel}|${s.hover}|${s.cutAxis}|${s.cutPos.toFixed(2)}|${s.inK.toFixed(3)}|${s.lens.toFixed(3)}|${s.show.vessels}${s.show.airways}${s.show.emph}`
-      if (key !== s.lastKey) {
+      // Só o movimento (câmera, corte, entrada no bolsão) baixa a resolução; destacar um bolsão com o
+      // mouse ou ligar uma camada redesenha na resolução em que já está, sem a imagem piscar.
+      const moveKey = [cam.pos, cam.fwd].flat().map((v) => v.toFixed(3)).join() +
+        `|${cam.fovY.toFixed(4)}|${s.cutAxis}|${s.cutPos.toFixed(2)}|${s.inK.toFixed(3)}|${s.lens.toFixed(3)}`
+      const lookKey = `${s.sel}|${s.hover}|${s.show.vessels}${s.show.airways}${s.show.emph}`
+      const key = moveKey + '#' + lookKey
+      const moved = moveKey !== s.lastKey.split('#')[0]
+      if (moved) {
         if (!s.sharp || s.lastKey === '') s.still = now
         else { s.sharp = false; fit(); s.still = now }
       }
       const idle = now - s.still > 220 && s.mode !== 'flight'
       if (renderer.current) {
-        if (idle && !s.sharp) { s.sharp = true; fit(); renderer.current.draw(cam, opts); s.lastKey = key }
-        else if (idle && key === s.lastKey) { /* o quadro nítido já está na tela */ }
+        if (idle && !s.sharp) { s.sharp = true; fit(); renderer.current.draw(cam, opts) }
+        else if (key === s.lastKey && (idle || s.sharp)) { /* nada mudou: o quadro já está na tela */ }
+        else if (!moved && s.sharp) renderer.current.draw(cam, opts)
         else if (measure && !s.sharp) {
           const ms = renderer.current.timeDraw(cam, opts)
           const next = ms > 15 ? Math.max(0.45, s.scale * 0.85) : ms < 7 ? Math.min(maxScale(), s.scale * 1.08) : s.scale
           if (Math.abs(next - s.scale) > 0.01) { s.scale = next; fit() }
         } else renderer.current.draw(cam, opts)
       }
-      if (key !== s.lastKey) s.lastKey = key
+      s.lastKey = key
 
       // etiquetas dos bolsões acompanham a projeção do centróide
       const W = root.clientWidth, H = root.clientHeight
@@ -675,6 +688,9 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
 
       {data && selected && (
         <div className="voo-panel voo-map">
+          {hud.inside !== selected.id && hud.mode !== 'flight' && (
+            <button className="map-close" onClick={deselect} title="Tirar a seleção (Esc)" aria-label="Tirar a seleção">×</button>
+          )}
           <div className="voo-panel-h col">Bolsão {selected.id}<span>{fmt(selected.volumeCm3, selected.volumeCm3 < 10 ? 1 : 0)} cm³ · pulmão {selected.side} · terço {selected.level}</span></div>
           <canvas ref={mapRef} className="map3d" style={{ height: MAP_H }} />
           <div className="map-legend">
@@ -731,7 +747,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
 
       {data && (
         <div className="voo-hint">
-          {hud.mode === 'orbit' && 'arraste para girar · roda para aproximar · clique num bolsão para ir até ele · W A S D para entrar'}
+          {hud.mode === 'orbit' && (sel ? 'clique no vazio ou Esc para soltar o bolsão · arraste para girar · roda para aproximar' : 'arraste para girar · roda para aproximar · clique num bolsão para ir até ele · W A S D para entrar')}
           {hud.mode === 'free' && (hud.inside
             ? `dentro do bolsão ${hud.inside} · arraste para olhar em volta · W A S D anda devagar · Q E desce e sobe`
             : 'arraste para olhar · W A S D anda · Q E desce e sobe · Shift acelera · clique num bolsão para entrar nele')}
