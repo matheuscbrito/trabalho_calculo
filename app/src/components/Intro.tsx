@@ -76,7 +76,10 @@ export default function Intro() {
       <section className="outro">
         <h2>Agora num pulmão de verdade</h2>
         <p>Três tomografias reais, com o contorno feito por especialistas para comparar.</p>
-        <a className="btn" href="#/ferramenta">Ver o volume de um paciente →</a>
+        <div className="hero-actions center">
+          <a className="btn" href="#/ferramenta">Ver o volume de um paciente →</a>
+          <a className="btn ghost" href="#/ferramenta/voo">Entrar no pulmão em 3D →</a>
+        </div>
         <p className="source">Dados: Lung CT Segmentation Challenge 2017 (LCTSC), The Cancer Imaging Archive, CC BY 3.0.</p>
       </section>
     </div>

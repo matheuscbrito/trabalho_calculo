@@ -1,6 +1,7 @@
 import type { ExamFiles } from './dicom'
 import type { Emphysema } from './emphysema'
 import type { Fit, ThresholdCurve } from './pipeline'
+import type { Volume3D } from './volume3d'
 
 export type Stage = 'leitura' | 'gradiente' | 'limiar' | 'segmentacao' | 'ajuste' | 'pronto'
 
@@ -38,10 +39,12 @@ export type ToWorker =
   | { type: 'load'; exam: ExamFiles }
   | { type: 'slice'; index: number }
   | { type: 'fit'; degree: number }
+  | { type: 'volume3d' }
 
 export type FromWorker =
   | { type: 'progress'; stage: Stage; fraction: number }
   | { type: 'summary'; summary: ExamSummary }
   | { type: 'slice'; data: SliceData }
   | { type: 'fit'; fit: Fit; volume: number }
+  | { type: 'volume3d'; data: Volume3D; ms: number }
   | { type: 'error'; message: string }

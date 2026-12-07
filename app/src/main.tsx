@@ -8,12 +8,12 @@ import { STEPS, type StepKey } from './lib/ui'
 
 // Rotas por hash: "#/ferramenta" é a tela do volume; "#/ferramenta/gradiente" (curva, ajuste, volume)
 // abre uma etapa em tela própria; qualquer outra coisa é a página inicial.
-type Route = { tool: boolean; focus: StepKey | null }
+type Route = { tool: boolean; focus: StepKey | 'voo' | null }
 
 function readRoute(): Route {
   const m = location.hash.match(/^#\/ferramenta(?:\/(\w+))?/)
   if (!m) return { tool: false, focus: null }
-  const focus = STEPS.find((s) => s.key === m[1])?.key ?? null
+  const focus = m[1] === 'voo' ? 'voo' : STEPS.find((s) => s.key === m[1])?.key ?? null
   return { tool: true, focus }
 }
 

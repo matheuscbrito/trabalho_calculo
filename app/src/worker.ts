@@ -4,6 +4,7 @@ import { loadContours, loadVolume, type ExamFiles, type Volume } from './lib/dic
 import { fitConstrained, gradientMagnitude, riemannVolume, segment, thresholdCurve } from './lib/pipeline'
 import { DATA_URL } from './lib/data'
 import { airwayMasks, emphysemaStats } from './lib/emphysema'
+import { buildVolume3D } from './lib/volume3d'
 import { THUMB, type ExamSummary, type FromWorker, type Stage, type ToWorker } from './lib/types'
 
 const post = (msg: FromWorker, transfer: Transferable[] = []) => self.postMessage(msg, transfer)
@@ -22,6 +23,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     if (msg.type === 'load') await load(msg.exam)
     else if (msg.type === 'slice') sendSlice(msg.index)
     else if (msg.type === 'fit') refit(msg.degree)
+    else if (msg.type === 'volume3d') sendVolume3D()
   } catch (err) {
     post({ type: 'error', message: err instanceof Error ? err.message : String(err) })
   }
@@ -119,6 +121,13 @@ function sendSlice(index: number) {
     airway: airways[index].slice(),
   }
   post({ type: 'slice', data }, [data.hu.buffer, data.grad.buffer, data.mask.buffer, data.airway.buffer])
+}
+
+function sendVolume3D() {
+  if (!vol || !summary) return
+  const t = performance.now()
+  const data = buildVolume3D(summary.id, vol, masks, airways)
+  post({ type: 'volume3d', data, ms: Math.round(performance.now() - t) }, [data.tex.buffer, data.density.buffer, data.ids.buffer])
 }
 
 function refit(degree: number) {

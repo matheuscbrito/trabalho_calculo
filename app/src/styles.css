@@ -316,6 +316,128 @@ a { color: inherit; text-decoration: none; }
   .topbar { flex-wrap: wrap; }
   .focus-head h1 { font-size: 42px; }
 }
+/* ════════════════════ 06 · Dentro do pulmão (3D) ════════════════════ */
+.hero-actions.center { justify-content: center; }
+
+.voo-cta {
+  position: relative; display: flex; flex-direction: column; gap: 6px; margin-top: 18px; padding: 26px 28px;
+  border-radius: 18px; border: 1px solid rgba(255, 122, 60, 0.35); overflow: hidden;
+  background:
+    radial-gradient(500px 220px at 85% 50%, rgba(255, 122, 60, 0.18), transparent 70%),
+    radial-gradient(600px 260px at 10% 0%, rgba(51, 140, 237, 0.14), transparent 70%),
+    var(--surface-1);
+  transition: transform 0.3s var(--ease), border-color 0.25s;
+}
+.voo-cta:hover { transform: translateY(-3px); border-color: #ff7a3c; }
+.voo-cta .kicker { color: #ff7a3c; }
+.voo-cta b { font: 400 40px/1.05 var(--serif); letter-spacing: -0.01em; }
+.voo-cta span:not(.kicker) { color: var(--text-secondary); max-width: 620px; }
+.voo-cta i { position: absolute; right: 28px; top: 50%; transform: translateY(-50%); font: normal 32px var(--sans); color: #ff7a3c; transition: transform 0.3s var(--ease); }
+.voo-cta:hover i { transform: translate(6px, -50%); }
+
+.voo-page { margin: 0 -14px; }
+.voo {
+  position: relative; height: calc(100vh - 110px); min-height: 560px; border-radius: 18px; overflow: hidden;
+  border: 1px solid var(--line); background: #05070a; user-select: none;
+}
+.voo.full { height: 100vh; border-radius: 0; border: 0; }
+.voo canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+.voo canvas:active { cursor: grabbing; }
+
+.voo-title { position: absolute; left: 22px; top: 18px; pointer-events: none; }
+.voo-title h1 { margin: 0; font: 400 44px/1 var(--serif); letter-spacing: -0.02em; text-shadow: 0 2px 24px rgba(0, 0, 0, 0.6); }
+.voo-title p { margin: 8px 0 0; color: var(--text-secondary); font-size: 13.5px; }
+.voo-title b { color: var(--text-primary); font-weight: 600; }
+
+.voo-panel {
+  position: absolute; background: rgba(12, 15, 20, 0.74); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 14px; padding: 14px;
+  animation: page-in 0.45s var(--ease) both;
+}
+.voo-panel p { margin: 6px 0; font-size: 12.5px; line-height: 1.5; color: var(--text-secondary); }
+.voo-panel .small { font-size: 12px; }
+.voo-panel-h { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-weight: 600; font-size: 13px; margin-bottom: 8px; }
+.voo-panel-h span { font: 11px var(--mono); color: var(--text-tertiary); font-weight: 400; text-align: right; }
+.voo-panel-h.col { flex-direction: column; align-items: flex-start; gap: 3px; font-size: 15px; }
+.voo-panel-h.col span { text-align: left; }
+.voo-panel .formula.slim { font-size: 12.5px; padding: 8px 10px; margin: 6px 0 8px; overflow-x: auto; }
+
+.voo-list { left: 16px; top: 106px; width: 258px; max-height: calc(100% - 190px); overflow: auto; padding: 12px 10px; }
+.voo-list .voo-panel-h { padding: 0 4px; }
+.voo-row {
+  display: grid; grid-template-columns: 26px 1fr; grid-template-rows: auto 3px; column-gap: 8px; row-gap: 5px; width: 100%;
+  padding: 7px 6px; border: 0; border-radius: 9px; background: transparent; cursor: pointer; text-align: left;
+  transition: background 0.2s;
+}
+.voo-row:hover, .voo-row.hover { background: rgba(255, 122, 60, 0.1); }
+.voo-row.on { background: rgba(255, 122, 60, 0.18); }
+.voo-row .n {
+  grid-row: span 2; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+  font: 600 11px var(--mono); color: #1a0d05; background: #ff7a3c;
+}
+.voo-row .what { display: flex; justify-content: space-between; gap: 6px; font-size: 12.5px; }
+.voo-row .what b { font: 500 12.5px var(--mono); }
+.voo-row .what i { font-style: normal; color: var(--text-tertiary); font-size: 11.5px; white-space: nowrap; }
+.voo-row .bar { height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.06); overflow: hidden; }
+.voo-row .bar span { display: block; height: 100%; background: #ff7a3c; border-radius: 2px; }
+
+.voo-math { right: 16px; top: 16px; width: 372px; max-height: calc(100% - 110px); overflow: auto; }
+.voo-big { font: 400 15px var(--sans); color: var(--text-secondary); margin: 2px 0 6px; }
+.voo-big b { font: 400 46px/1 var(--serif); color: #ff9a66; margin-right: 4px; }
+.voo-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+.voo-facts div { background: rgba(255, 255, 255, 0.04); border-radius: 9px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+.voo-facts span { font-size: 11px; color: var(--text-tertiary); }
+.voo-facts b { font: 500 14px var(--mono); }
+.voo-progress { height: 3px; background: rgba(255, 255, 255, 0.07); border-radius: 2px; margin-top: 10px; overflow: hidden; }
+.voo-progress div { height: 100%; background: var(--series-ours); }
+
+.voo-tags { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.voo-tag {
+  position: absolute; left: 0; top: 0; margin: -11px 0 0 -11px; width: 22px; height: 22px; border-radius: 50%;
+  display: grid; place-items: center; padding: 0; cursor: pointer; opacity: 0;
+  font: 600 10.5px var(--mono); color: #fff; background: rgba(20, 10, 5, 0.55); border: 1.5px solid #ff7a3c;
+  box-shadow: 0 0 12px rgba(255, 122, 60, 0.45); transition: opacity 0.25s, background 0.2s, scale 0.2s;
+}
+.voo-tag:hover, .voo-tag.on { background: #ff7a3c; color: #1a0d05; scale: 1.15; }
+
+.voo-bar {
+  position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; gap: 6px;
+  padding: 7px; border-radius: 14px; background: rgba(12, 15, 20, 0.78); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.07); white-space: nowrap;
+}
+.vbtn {
+  display: inline-flex; align-items: center; gap: 7px; padding: 8px 12px; border-radius: 9px; border: 1px solid transparent;
+  background: transparent; color: var(--text-secondary); font-size: 13px; font-weight: 500; cursor: pointer; transition: all 0.2s;
+}
+.vbtn:hover { color: var(--text-primary); background: rgba(255, 255, 255, 0.05); }
+.vbtn.primary { background: #ff7a3c; color: #1a0d05; font-weight: 600; }
+.vbtn.primary:hover { filter: brightness(1.08); background: #ff7a3c; }
+.vbtn:disabled { opacity: 0.4; cursor: default; }
+.vbtn.toggle .sw { width: 9px; height: 9px; border-radius: 3px; opacity: 0.3; }
+.vbtn.toggle.on { color: var(--text-primary); }
+.vbtn.toggle.on .sw { opacity: 1; }
+.vbtn.icon { font-size: 16px; padding: 6px 10px; }
+.seg { display: inline-flex; padding: 2px; border-radius: 9px; background: rgba(255, 255, 255, 0.05); }
+.seg button { border: 0; background: transparent; color: var(--text-secondary); padding: 6px 11px; border-radius: 7px; font-size: 12.5px; cursor: pointer; }
+.seg button.on { background: var(--series-ours); color: #fff; }
+.voo-bar .cut { display: inline-flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-secondary); }
+.voo-bar .cut input { width: 120px; accent-color: #9aa1aa; }
+
+.voo-hint { position: absolute; left: 22px; bottom: 74px; font-size: 11.5px; color: var(--text-tertiary); pointer-events: none; text-shadow: 0 1px 8px #000; }
+
+.voo-loading { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(5, 7, 10, 0.7); }
+.voo-loading .box { display: flex; flex-direction: column; gap: 6px; align-items: center; text-align: center; max-width: 380px; }
+.voo-loading b { font: 400 28px var(--serif); }
+.voo-loading span { color: var(--text-secondary); font-size: 13px; }
+.voo-loading .track { width: 220px; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; margin-top: 12px; }
+.voo-loading .track div { width: 35%; height: 100%; background: #ff7a3c; animation: voo-load 1.2s ease-in-out infinite; }
+@keyframes voo-load { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+
+@media (max-width: 1100px) {
+  .voo-list { display: none; }
+  .voo-math { width: 300px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }

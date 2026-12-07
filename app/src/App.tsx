@@ -5,6 +5,7 @@ import ProfileChart from './components/ProfileChart'
 import Stack3D from './components/Stack3D'
 import ThresholdChart from './components/ThresholdChart'
 import Tex from './components/Tex'
+import Lung3D from './components/Lung3D'
 import Viewer from './components/Viewer'
 import VolumeCard from './components/VolumeCard'
 import { DATA_URL } from './lib/data'
@@ -12,6 +13,7 @@ import type { ExamFiles } from './lib/dicom'
 import { evalPoly, type Fit } from './lib/pipeline'
 import type { ExamSummary, FromWorker, SliceData, Stage, ToWorker } from './lib/types'
 import { fmt, STEPS, type StepKey } from './lib/ui'
+import type { Volume3D } from './lib/volume3d'
 
 const STAGE_LABEL: Record<Stage, string> = {
   leitura: 'Lendo as fatias',
@@ -38,7 +40,7 @@ function borderProbe(d: SliceData, rows: number, cols: number): Probe {
 
 interface AppProps {
   active: boolean // false enquanto a página inicial está na tela (o exame já vai carregando)
-  focus: StepKey | null // etapa aberta em tela própria; null = tela do volume
+  focus: StepKey | 'voo' | null // etapa aberta em tela própria; 'voo' = pulmão em 3D; null = tela do volume
 }
 
 export default function App({ active, focus }: AppProps) {
@@ -59,6 +61,8 @@ export default function App({ active, focus }: AppProps) {
   const [probe, setProbe] = useState<Probe | null>(null)
   const [pinned, setPinned] = useState(false)
   const [laaT, setLaaT] = useState(-950)
+  const [vol3d, setVol3d] = useState<Volume3D | null>(null)
+  const v3Pending = useRef<string | null>(null)
 
   // Primeira fatia de um exame: põe a sonda num ponto da borda, onde as contas ficam interessantes
   useEffect(() => {
@@ -94,6 +98,10 @@ export default function App({ active, focus }: AppProps) {
       if (msg.type === 'progress') setProgress({ stage: msg.stage, fraction: msg.fraction })
       else if (msg.type === 'error') setError(msg.message)
       else if (msg.type === 'fit') setFit({ fit: msg.fit, volume: msg.volume })
+      else if (msg.type === 'volume3d') {
+        v3Pending.current = null
+        setVol3d(msg.data)
+      }
       else if (msg.type === 'summary') {
         const s = msg.summary
         cache.current.clear()
@@ -127,6 +135,8 @@ export default function App({ active, focus }: AppProps) {
     const exam = exams.find((e) => e.id === examId)
     if (!exam) return
     setSummary(null)
+    setVol3d(null)
+    v3Pending.current = null
     setSliceData(null)
     setSweep(null)
     setProbe(null)
@@ -135,6 +145,13 @@ export default function App({ active, focus }: AppProps) {
     setProgress({ stage: 'leitura', fraction: 0 })
     send({ type: 'load', exam })
   }, [examId, exams])
+
+  // O volume 3D só é montado quando alguém abre a tela do voo (leva alguns segundos)
+  useEffect(() => {
+    if (focus !== 'voo' || !summary || vol3d?.examId === summary.id || v3Pending.current === summary.id) return
+    v3Pending.current = summary.id
+    send({ type: 'volume3d' })
+  }, [focus, summary, vol3d])
 
   const goSlice = useCallback((i: number) => {
     if (!summary) return
@@ -145,7 +162,7 @@ export default function App({ active, focus }: AppProps) {
 
   // ── Teclado: setas trocam de fatia ──
   useEffect(() => {
-    if (!active) return
+    if (!active || focus === 'voo') return
     const h = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).tagName === 'INPUT') return
       if (e.key === 'ArrowUp' || e.key === 'ArrowRight') { e.preventDefault(); goSlice(slice + 1) }
@@ -153,7 +170,7 @@ export default function App({ active, focus }: AppProps) {
     }
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
-  }, [slice, goSlice, active])
+  }, [slice, goSlice, active, focus])
 
   const onDegree = (d: number) => { setDegree(d); send({ type: 'fit', degree: d }) }
 
@@ -233,7 +250,12 @@ export default function App({ active, focus }: AppProps) {
 
       {error && <div className="card error">{error}</div>}
 
-      {focus === null ? (
+      {focus === 'voo' ? (
+        <main className="page voo-page" key="voo">
+          <Lung3D data={summary && vol3d?.examId === summary.id ? vol3d : null}
+            loading={error ? 'Erro' : !summary ? STAGE_LABEL[progress.stage] : 'Montando o pulmão em 3D'} />
+        </main>
+      ) : focus === null ? (
         <main className="page" key="main">
           <div className="main-grid">
             <div className="card stack-card">
@@ -271,6 +293,13 @@ export default function App({ active, focus }: AppProps) {
               <ProfileChart summary={summary} fit={fit.fit} sliceIndex={slice} onSlice={goSlice} showFit={false} sweep={sweep} />
             </div>
           )}
+
+          <a className="voo-cta" href="#/ferramenta/voo">
+            <span className="kicker">06 · Em 3D</span>
+            <b>Entrar no pulmão</b>
+            <span>Voe por dentro do exame e visite cada bolsão de enfisema. A câmera anda numa curva r(t), e cada bolsão é uma integral tripla.</span>
+            <i>→</i>
+          </a>
 
           <section className="deeper">
             <h2>Por dentro do cálculo</h2>
@@ -375,7 +404,7 @@ export default function App({ active, focus }: AppProps) {
 
           <nav className="focus-nav">
             {fi > 0 ? <a href={`#/ferramenta/${STEPS[fi - 1].key}`}>← {STEPS[fi - 1].label}</a> : <a href="#/ferramenta">← Volume</a>}
-            {fi < STEPS.length - 1 ? <a href={`#/ferramenta/${STEPS[fi + 1].key}`}>{STEPS[fi + 1].label} →</a> : <a href="#/ferramenta">Voltar ao volume →</a>}
+            {fi < STEPS.length - 1 ? <a href={`#/ferramenta/${STEPS[fi + 1].key}`}>{STEPS[fi + 1].label} →</a> : <a href="#/ferramenta/voo">Entrar no pulmão em 3D →</a>}
           </nav>
         </main>
       )}
