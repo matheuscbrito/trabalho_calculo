@@ -70,7 +70,7 @@ export default function Intro() {
 
       <Step k={4} figure={<FigEnfisema />}
         text={<>Com o pulmão separado, dá para olhar <b>dentro</b> dele. No enfisema as paredes dos alvéolos se rompem e sobra ar, então a densidade cai para perto de −1000 HU. A fração do pulmão abaixo de −950 HU é a região limitada pela <b>superfície de nível</b> f = −950, e mede o enfisema.</>}
-        formula={String.raw`\%	ext{LAA} = rac{\iiint_P \mathbf{1}[f \le -950]\,dV}{\iiint_P dV}`}
+        formula={String.raw`\%\text{LAA} = \frac{\iiint_P \mathbf{1}[f \le -950]\,dV}{\iiint_P dV}`}
       />
 
       <section className="outro">
