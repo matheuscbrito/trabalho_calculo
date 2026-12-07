@@ -27,6 +27,9 @@ export interface Cluster {
   side: 'direito' | 'esquerdo'
   level: 'superior' | 'médio' | 'inferior'
   slices: [number, number] // primeira e última fatia do exame (base 1)
+  inner: V3 // ponto mais fundo do bolsão (mm): onde a câmera para quando entra nele
+  depth: number // distância desse ponto até a parede (mm)
+  box: [V3, V3] // caixa que contém o bolsão (mm)
 }
 
 export interface Volume3D {
@@ -208,7 +211,7 @@ export function buildVolume3D(examId: string, vol: Volume, masks: Uint8Array[], 
   const rank = new Int32Array(sizes.length) // componente → posição (1 = maior)
   kept.forEach((c, r) => { rank[c.id] = r + 1 })
 
-  const acc = kept.map(() => ({ sx: 0, sy: 0, sz: 0, hu: 0, min: 0, k0: Infinity, k1: -Infinity }))
+  const acc = kept.map(() => ({ sx: 0, sy: 0, sz: 0, hu: 0, min: 0, k0: Infinity, k1: -Infinity, x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity }))
   const emph = new Float32Array(N)
   const ids = new Uint8Array(N)
   for (let j = 0; j < N; j++) {
@@ -223,6 +226,11 @@ export function buildVolume3D(examId: string, vol: Volume, masks: Uint8Array[], 
     if (huAt[j] < a.min) a.min = huAt[j]
     if (k < a.k0) a.k0 = k
     if (k > a.k1) a.k1 = k
+    const x = p % nx, y = (p / nx) | 0
+    if (x < a.x0) a.x0 = x
+    if (x > a.x1) a.x1 = x
+    if (y < a.y0) a.y0 = y
+    if (y > a.y1) a.y1 = y
   }
   const third = (lungK1 - lungK0) / 3
   const clusters: Cluster[] = kept.map((c, r) => {
@@ -241,8 +249,34 @@ export function buildVolume3D(examId: string, vol: Volume, masks: Uint8Array[], 
       side: x0 + cx < lungMidX ? 'direito' : 'esquerdo', // coluna cresce para a esquerda do paciente
       level: kExam > lungK1 - third ? 'superior' : kExam < lungK0 + third ? 'inferior' : 'médio',
       slices: [k0 + a.k0 + 1, k0 + a.k1 + 1],
+      inner: [cx * dx, cy * dy, cz * dz],
+      depth: 0,
+      // um voxel e meio de folga: a parede suavizada passa um pouco da máscara
+      box: [[(a.x0 - 1.5) * dx, (a.y0 - 1.5) * dy, (a.k0 - 1.5) * dz], [(a.x1 + 2.5) * dx, (a.y1 + 2.5) * dy, (a.k1 + 2.5) * dz]],
     }
   })
+
+  // Ponto mais fundo de cada bolsão: a distância até a parede (transformada de distância) é máxima.
+  // O centróide pode cair fora de um bolsão torto; esse ponto está sempre dentro dele.
+  {
+    const dist = chamfer(emph, nx, ny, nz, dx, dy, dz)
+    const best = kept.map(() => ({ d: -1, c2: Infinity, j: -1 }))
+    for (let j = 0; j < N; j++) {
+      const r = label[j] ? rank[label[j]] : 0
+      if (!r) continue
+      const k = (j / plane) | 0, p = j - k * plane
+      const c = clusters[r - 1].c
+      const ex = ((p % nx) + 0.5) * dx - c[0], ey = (((p / nx) | 0) + 0.5) * dy - c[1], ez = (k + 0.5) * dz - c[2]
+      const c2 = ex * ex + ey * ey + ez * ez
+      const b = best[r - 1]
+      if (dist[j] > b.d + 1e-3 || (Math.abs(dist[j] - b.d) <= 1e-3 && c2 < b.c2)) { b.d = dist[j]; b.c2 = c2; b.j = j }
+    }
+    best.forEach((b, r) => {
+      const k = (b.j / plane) | 0, p = b.j - k * plane
+      clusters[r].inner = [((p % nx) + 0.5) * dx, (((p / nx) | 0) + 0.5) * dy, (k + 0.5) * dz]
+      clusters[r].depth = b.d
+    })
+  }
 
   // 4. Vasos: dentro do pulmão (longe da borda), f > −500 HU; só os pedaços grandes, que formam a árvore.
   //    Pontos soltos com f alto são ruído da imagem e virariam um chuvisco.
@@ -310,6 +344,31 @@ export function buildVolume3D(examId: string, vol: Volume, masks: Uint8Array[], 
     lowCm3: (lowVox * voxMm3) / 1000,
     lungCenter: n ? [(sx / n) * dx, (sy / n) * dy, (sz / n) * dz] : [(nx * dx) / 2, (ny * dy) / 2, (nz * dz) / 2],
   }
+}
+
+/** Distância (mm) de cada voxel da máscara até o voxel de fora mais perto: chanfro 3×3×3 em duas passadas. */
+function chamfer(mask: Float32Array, nx: number, ny: number, nz: number, dx: number, dy: number, dz: number) {
+  const plane = nx * ny, N = plane * nz
+  const d = new Float32Array(N)
+  for (let j = 0; j < N; j++) d[j] = mask[j] > 0.5 ? 1e9 : 0
+  // metade da vizinhança que vem "antes" na ordem x, y, z
+  const off: { x: number; y: number; z: number; w: number }[] = []
+  for (let c = -1; c <= 0; c++) for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++)
+    if (c < 0 || (c === 0 && (b < 0 || (b === 0 && a < 0)))) off.push({ x: a, y: b, z: c, w: Math.hypot(a * dx, b * dy, c * dz) })
+  const visit = (x: number, y: number, k: number, sgn: number) => {
+    const j = k * plane + y * nx + x
+    if (d[j] === 0) return
+    let m = d[j]
+    for (const o of off) {
+      const X = x + sgn * o.x, Y = y + sgn * o.y, K = k + sgn * o.z
+      const c = X < 0 || Y < 0 || K < 0 || X >= nx || Y >= ny || K >= nz ? o.w : d[K * plane + Y * nx + X] + o.w
+      if (c < m) m = c
+    }
+    d[j] = m
+  }
+  for (let k = 0; k < nz; k++) for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) visit(x, y, k, 1)
+  for (let k = nz - 1; k >= 0; k--) for (let y = ny - 1; y >= 0; y--) for (let x = nx - 1; x >= 0; x--) visit(x, y, k, -1)
+  return d
 }
 
 /** Gaussiana separável: σ em voxels no plano (x, y) e no eixo z. */

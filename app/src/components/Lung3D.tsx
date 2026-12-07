@@ -1,16 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { add, flightAt, makeFlight, mul, norm, sub, len, type Flight, type FlightState } from '../lib/flight'
 import { cameraBasis, LungRenderer, project, type Camera } from '../lib/render3d'
-import { fmt, HREF, STEPS, VOO } from '../lib/ui'
-import { MIN_CM3, type Cluster, type V3, type Volume3D } from '../lib/volume3d'
-import Tex, { tn } from './Tex'
+import { fmt, VOO } from '../lib/ui'
+import type { Cluster, V3, Volume3D } from '../lib/volume3d'
 
 type Mode = 'orbit' | 'free' | 'flight'
 
 const FOV = (50 * Math.PI) / 180
+const FOV_IN = (88 * Math.PI) / 180 // dentro do bolsão: grande-angular, como a ótica de um endoscópio
+const ET = 0.32 // nível dos bolsões no campo suavizado (o mesmo do shader)
 const VESSEL_T = 0.4 // nível do campo dos vasos (máscara suavizada)
 const TAGS = 12 // quantos bolsões ganham etiqueta na tela
 const TOUR = 8 // quantos o passeio visita
+const MAP_FOV = (38 * Math.PI) / 180
+const MAP_H = 230 // altura do mapa (px)
 
 interface Hud {
   mode: Mode
@@ -18,13 +21,49 @@ interface Hud {
   legs: number
   tour: boolean
   paused: boolean
+  inside: number // bolsão em que a câmera está (0 = fora)
+}
+
+/** Valor do campo k (0 pulmão, 1 vias aéreas, 2 bolsões, 3 vasos) em p, interpolado como na placa de vídeo. */
+function fieldAt(d: Volume3D, p: V3, k: number) {
+  const g = [p[0] / d.vox[0] - 0.5, p[1] / d.vox[1] - 0.5, p[2] / d.vox[2] - 0.5]
+  const n = [d.nx, d.ny, d.nz]
+  const i0 = g.map((v, a) => Math.max(0, Math.min(n[a] - 1, Math.floor(v))))
+  const i1 = i0.map((v, a) => Math.min(n[a] - 1, v + 1))
+  const f = g.map((v, a) => Math.max(0, Math.min(1, v - i0[a])))
+  let s = 0
+  for (let c = 0; c < 8; c++) {
+    const x = c & 1 ? i1[0] : i0[0], y = c & 2 ? i1[1] : i0[1], z = c & 4 ? i1[2] : i0[2]
+    const w = (c & 1 ? f[0] : 1 - f[0]) * (c & 2 ? f[1] : 1 - f[1]) * (c & 4 ? f[2] : 1 - f[2])
+    s += w * d.tex[((z * d.ny + y) * d.nx + x) * 4 + k]
+  }
+  return s / 255
+}
+
+/** Número do bolsão em p (procura num cubinho em volta, porque a parede suavizada passa um pouco da máscara). */
+function idNear(d: Volume3D, p: V3) {
+  const ci = Math.floor(p[0] / d.vox[0]), cj = Math.floor(p[1] / d.vox[1]), ck = Math.floor(p[2] / d.vox[2])
+  for (let r = 0; r <= 2; r++)
+    for (let k = ck - r; k <= ck + r; k++) for (let j = cj - r; j <= cj + r; j++) for (let i = ci - r; i <= ci + r; i++) {
+      if (i < 0 || j < 0 || k < 0 || i >= d.nx || j >= d.ny || k >= d.nz) continue
+      const id = d.ids[(k * d.ny + j) * d.nx + i]
+      if (id) return id
+    }
+  return 0
+}
+
+/** Gira v em torno do eixo unitário a pelo ângulo th (fórmula de Rodrigues). */
+function rotate(v: V3, a: V3, th: number): V3 {
+  const c = Math.cos(th), s = Math.sin(th), k = (1 - c) * (a[0] * v[0] + a[1] * v[1] + a[2] * v[2])
+  const x: V3 = [a[1] * v[2] - a[2] * v[1], a[2] * v[0] - a[0] * v[2], a[0] * v[1] - a[1] * v[0]]
+  return [v[0] * c + x[0] * s + a[0] * k, v[1] * c + x[1] * s + a[1] * k, v[2] * c + x[2] * s + a[2] * k]
 }
 
 interface Orbit { target: V3; dist: number; az: number; el: number }
 const orbitPos = (o: Orbit): V3 => add(o.target, mul([Math.cos(o.el) * Math.cos(o.az), Math.cos(o.el) * Math.sin(o.az), Math.sin(o.el)], o.dist))
 
 /** O pulmão em 3D: girar por fora, voar por dentro e visitar cada bolsão de enfisema. */
-export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
+export default function Lung3D({ data, loading, onOpenSlice }: {
   data: Volume3D | null
   loading: string | null
   lungL: number | null // volume do pulmão pela integral de A(z) (etapa 4), em litros
@@ -33,12 +72,12 @@ export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
   const rootRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const tagRefs = useRef<(HTMLButtonElement | null)[]>([])
+  const mapRef = useRef<HTMLCanvasElement>(null)
   const renderer = useRef<LungRenderer | null>(null)
   const [glError, setGlError] = useState<string | null>(null)
 
-  const [hud, setHud] = useState<Hud>({ mode: 'orbit', fs: null, legs: 0, tour: false, paused: false })
+  const [hud, setHud] = useState<Hud>({ mode: 'orbit', fs: null, legs: 0, tour: false, paused: false, inside: 0 })
   const [sel, setSel] = useState(0)
-  const [hoverId, setHoverId] = useState(0)
   const [show, setShow] = useState({ vessels: true, airways: true })
   const [cut, setCut] = useState<number | null>(null) // altura do corte (mm) ou null
   const [full, setFull] = useState(false)
@@ -65,6 +104,15 @@ export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
     show: { vessels: true, airways: true },
     cutZ: 1e9,
     scale: Math.min(window.devicePixelRatio || 1, 1),
+    inK: 0, // 0..1, suavizado: quanto a câmera está dentro de um bolsão
+    inId: 0,
+    inRange: 15,
+    fov: FOV,
+    lookAround: [] as boolean[], // paradas dentro de um bolsão: a câmera olha em volta
+    enters: [] as boolean[], // trechos que terminam dentro de um bolsão: a vinheta da ótica cresce no caminho
+    lens: 0, // 0..1: ótica do endoscópio (vinheta, grande-angular, distorção)
+    aspect: 1.6, // largura/altura da imagem principal
+    map: null as { key: string; img: HTMLCanvasElement; cam: Camera } | null, // mapa do bolsão já desenhado
   })
 
   // ── Renderizador ──
@@ -94,16 +142,19 @@ export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
     s.lastInput = performance.now()
     setSel(0)
     setCut(null)
-    setHud({ mode: 'orbit', fs: null, legs: 0, tour: false, paused: false })
+    setHud({ mode: 'orbit', fs: null, legs: 0, tour: false, paused: false, inside: 0 })
   }, [data])
 
   useEffect(() => { S.current.show = show }, [show])
   useEffect(() => { S.current.cutZ = cut ?? 1e9 }, [cut])
 
   // ── Voos ──
-  const startFlight = useCallback((points: V3[], looks: V3[], stops: number[], after: 'free' | 'orbit', tour: boolean) => {
+  const startFlight = useCallback((points: V3[], looks: V3[], stops: number[], after: 'free' | 'orbit', tour: boolean, dwells?: number[],
+    lookAround: boolean[] = [], { enters = [] as boolean[], speed }: { enters?: boolean[]; speed?: number } = {}) => {
     const s = S.current
-    s.flight = makeFlight(points, looks, stops)
+    s.flight = makeFlight(points, looks, stops, { dwells, speed })
+    s.lookAround = lookAround
+    s.enters = enters
     s.ft = 0
     s.mode = 'flight'
     s.after = after
@@ -119,13 +170,34 @@ export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
     return add(cl.c, mul(norm(dir), d))
   }
 
+  // Entrar no bolsão: um zoom só, de onde a câmera está até o ponto mais fundo. No fim do caminho a
+  // ótica do endoscópio fecha em volta da imagem e a parede troca de textura; lá dentro a câmera fica
+  // parada, para o médico explorar. (O passeio automático ainda para do lado de fora e olha em volta.)
+  const DWELL_OUT = 2.2, DWELL_IN = 6
+  const inLook = (cl: Cluster, vp: V3): V3 => {
+    let dir = sub(cl.inner, vp)
+    if (len(dir) < 1e-3) dir = sub(cl.c, vp)
+    return add(cl.inner, mul(norm(dir), 40))
+  }
+
   const flyTo = useCallback((cl: Cluster) => {
     const s = S.current
-    const vp = viewpoint(cl, s.pos)
     s.sel = cl.id
     setSel(cl.id)
-    startFlight([s.pos, vp], [add(s.pos, mul(s.fwd, 80)), cl.c], [cl.id], 'free', false)
+    if (s.inId === cl.id) return // já está dentro dele
+    startFlight([s.pos, cl.inner], [add(s.pos, mul(s.fwd, 80)), inLook(cl, s.pos)], [cl.id], 'free', false,
+      [0], [false], { enters: [true], speed: 220 })
   }, [startFlight])
+
+  // Sair do bolsão: a câmera recua pela direção de onde olha e para do lado de fora, olhando para ele
+  const exitBulla = useCallback(() => {
+    const s = S.current
+    const cl = data?.clusters.find((c) => c.id === s.inId)
+    if (!cl) return
+    const d = Math.max(22, Math.min(95, cl.r * 3.2 + 18))
+    const vp = add(cl.c, mul(s.fwd, -d))
+    startFlight([s.pos, vp], [add(s.pos, mul(s.fwd, 80)), cl.c], [cl.id], 'free', false, [0])
+  }, [data, startFlight])
 
   const flyHome = useCallback(() => {
     const s = S.current
@@ -151,14 +223,17 @@ export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
       left.splice(bi, 1)
     }
     const points: V3[] = [s.pos], looks: V3[] = [add(s.pos, mul(s.fwd, 80))], stops: number[] = []
+    const dwells: number[] = [], around: boolean[] = []
     let prev = s.pos
     for (const cl of order) {
+      // de fora, depois por dentro
       const vp = viewpoint(cl, prev)
-      points.push(vp); looks.push(cl.c); stops.push(cl.id)
-      prev = vp
+      points.push(vp); looks.push(cl.c); stops.push(cl.id); dwells.push(DWELL_OUT); around.push(false)
+      points.push(cl.inner); looks.push(inLook(cl, vp)); stops.push(cl.id); dwells.push(DWELL_IN); around.push(true)
+      prev = cl.inner
     }
-    points.push(orbitPos(s.home)); looks.push(s.home.target); stops.push(0)
-    startFlight(points, looks, stops, 'orbit', true)
+    points.push(orbitPos(s.home)); looks.push(s.home.target); stops.push(0); dwells.push(0); around.push(false)
+    startFlight(points, looks, stops, 'orbit', true, dwells, around, { enters: around })
   }, [data, startFlight])
 
   const stopFlight = useCallback((to: 'free' | 'orbit' = 'free') => {
@@ -205,7 +280,8 @@ export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
     const x = ((clientX - rect.left) / rect.width) * 2 - 1
     const y = 1 - ((clientY - rect.top) / rect.height) * 2
     const { r, u } = cameraBasis(s.fwd)
-    const ty = Math.tan(FOV / 2), tx = ty * (rect.width / rect.height)
+    if (s.inK > 0.5) return 0 // de dentro, a parede é opaca: não dá para escolher outro bolsão
+    const ty = Math.tan(s.fov / 2), tx = ty * (rect.width / rect.height)
     const d = norm(add(add(s.fwd, mul(r, x * tx)), mul(u, y * ty)))
     const { nx, ny, nz, vox, ids } = data
     const size: V3 = [nx * vox[0], ny * vox[1], nz * vox[2]]
@@ -245,7 +321,7 @@ export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
         hoverRaf = requestAnimationFrame(() => {
           hoverRaf = 0
           const id = pick(e.clientX, e.clientY)
-          if (id !== s.hover) { s.hover = id; setHoverId(id) }
+          if (id !== s.hover) s.hover = id
           cv.style.cursor = id ? 'pointer' : 'grab'
         })
         return
@@ -274,7 +350,7 @@ export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
       e.preventDefault()
       s.lastInput = performance.now()
       if (s.mode === 'orbit') s.orbit.dist = Math.max(30, Math.min(s.home.dist * 2.2, s.orbit.dist * Math.exp(e.deltaY * 0.0012)))
-      else if (s.mode === 'free') s.pos = add(s.pos, mul(s.fwd, -e.deltaY * 0.12))
+      else if (s.mode === 'free') s.pos = add(s.pos, mul(s.fwd, -e.deltaY * (s.inK > 0.5 ? 0.03 : 0.12)))
     }
     const MOVE = new Set(['w', 'a', 's', 'd', 'q', 'e', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'])
     const kd = (e: KeyboardEvent) => {
@@ -351,6 +427,12 @@ export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
         const fs = flightAt(s.flight, s.ft)
         s.pos = fs.pos
         s.fwd = fs.fwd
+        if (fs.dwelling && s.lookAround[fs.leg] && fs.dwellDur > 0) {
+          // parado dentro do bolsão: olha para os lados e para cima e para baixo, voltando ao centro no fim
+          const x = Math.min(1, fs.dwellT / fs.dwellDur)
+          const { r: right } = cameraBasis(fs.fwd)
+          s.fwd = norm(rotate(rotate(fs.fwd, [0, 0, 1], 1.05 * Math.sin(2 * Math.PI * x)), right, 0.35 * Math.sin(4 * Math.PI * x)))
+        }
         s.fs = fs
         const target = s.flight.stops[fs.leg]
         if (target && target !== s.sel) { s.sel = target; setSel(target) }
@@ -371,16 +453,38 @@ export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
         const z = (k.has('e') ? 1 : 0) - (k.has('q') ? 1 : 0)
         if (f || r || z) {
           const { r: right } = cameraBasis(s.fwd)
-          const v = (k.has('shift') ? 130 : 45) * dt
+          const v = (k.has('shift') ? 3 : 1) * (s.inK > 0.5 ? 12 : 45) * dt // dentro do bolsão, devagar
           s.pos = add(s.pos, add(add(mul(s.fwd, f * v), mul(right, r * v)), [0, 0, z * v]))
           s.lastInput = now
         }
       }
 
-      const cam: Camera = { pos: s.pos, fwd: s.fwd, fovY: FOV }
+      // Dentro de um bolsão? O campo dos bolsões na posição da câmera passa do nível da parede.
+      const e = fieldAt(data, s.pos, 2)
+      const inTarget = Math.max(0, Math.min(1, (e - ET) / 0.08))
+      s.inK += (inTarget - s.inK) * Math.min(1, dt * 4) // a textura troca em ~0,4 s depois de atravessar a parede
+      if (s.inK < 0.002) s.inK = 0
+      const id = inTarget > 0 ? idNear(data, s.pos) : 0
+      if (id && id !== s.inId) {
+        s.inId = id
+        const cl = data.clusters.find((c) => c.id === id)
+        s.inRange = cl ? Math.max(6, Math.min(28, cl.r * 0.9)) : 12
+        if (s.sel !== id) { s.sel = id; setSel(id) }
+      } else if (!inTarget && s.inK < 0.5) s.inId = 0
+      // ótica: no voo de entrada ela vai fechando com o caminho percorrido; fora do voo segue a posição
+      let lensFlight = 0
+      if (s.mode === 'flight' && s.fs && s.enters[s.fs.leg]) {
+        const x = s.fs.L > 0 ? s.fs.s / s.fs.L : 1
+        lensFlight = x * x * (3 - 2 * x) // suave no começo e no fim
+      }
+      s.lens = Math.max(s.inK, lensFlight)
+      s.fov = FOV + (FOV_IN - FOV) * s.lens
+
+      const cam: Camera = { pos: s.pos, fwd: s.fwd, fovY: s.fov }
       const opts = {
-        sel: s.sel, hover: s.hover, time: now / 1000, near: s.mode === 'orbit' ? 1 : 2.5, step: s.scale < 0.6 ? 1 : 0.7, cutZ: s.cutZ,
+        sel: s.sel, hover: s.hover, time: now / 1000, near: s.inK > 0 ? 0.4 : s.mode === 'orbit' ? 1 : 2.5, step: s.scale < 0.6 ? 1 : 0.7, cutZ: s.cutZ,
         vesselT: VESSEL_T, showVessels: s.show.vessels, showAirways: s.show.airways, showEmph: true,
+        inside: s.inK, lens: s.lens, insideRange: s.inRange,
       }
       if (measure && renderer.current) {
         const ms = renderer.current.timeDraw(cam, opts)
@@ -396,15 +500,18 @@ export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
         if (!el) return
         const p = project(cl.c, cam, W, H)
         const visible = p && p.z > cl.r * 1.5 && p.x > -20 && p.x < W + 20 && p.y > -20 && p.y < H + 20 && cl.c[2] <= s.cutZ
-        if (!visible) { el.style.opacity = '0'; el.style.pointerEvents = 'none'; return }
+        if (!visible || s.inK > 0.2) { el.style.opacity = '0'; el.style.pointerEvents = 'none'; return }
         el.style.opacity = s.mode === 'flight' && cl.id !== s.sel ? '0.35' : '1'
         el.style.pointerEvents = 'auto'
         el.style.transform = `translate(${p.x}px, ${p.y}px)`
       })
 
+      s.aspect = cv.width / Math.max(1, cv.height)
+      drawMap(mapRef.current, renderer.current, data, s)
+
       if (now - lastHud > 110) {
         lastHud = now
-        setHud((h) => ({ ...h, mode: s.mode, fs: s.mode === 'flight' ? s.fs : null }))
+        setHud((h) => ({ ...h, mode: s.mode, fs: s.mode === 'flight' ? s.fs : null, inside: s.inK > 0.5 ? s.inId : 0 }))
       }
     }
     raf = requestAnimationFrame(frame)
@@ -423,11 +530,10 @@ export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
   }
 
   const selected = data?.clusters.find((c) => c.id === sel) ?? null
-  const hovered = data?.clusters.find((c) => c.id === hoverId) ?? null
   const laa = data ? (100 * data.lowCm3) / data.lungCm3 : 0
-  const maxVol = data?.clusters[0]?.volumeCm3 ?? 1
   const zSize = data ? data.nz * data.vox[2] : 1
-  const flying = hud.mode === 'flight' && hud.fs && !hud.fs.dwelling
+  // fatia do exame que passa pelo centróide do bolsão escolhido (base 0)
+  const centerSlice = selected && data ? data.k0 + Math.max(0, Math.round(selected.c[2] / data.vox[2] - 0.5)) : 0
 
   return (
     <div className={`voo${full ? ' full' : ''}`} ref={rootRef}>
@@ -436,8 +542,8 @@ export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
       <div className="voo-tags">
         {data?.clusters.slice(0, TAGS).map((cl, i) => (
           <button key={cl.id} ref={(el) => { tagRefs.current[i] = el }} className={`voo-tag${cl.id === sel ? ' on' : ''}`}
-            onClick={() => flyTo(cl)} onPointerEnter={() => { S.current.hover = cl.id; setHoverId(cl.id) }}
-            onPointerLeave={() => { S.current.hover = 0; setHoverId(0) }}>
+            onClick={() => flyTo(cl)} onPointerEnter={() => { S.current.hover = cl.id }}
+            onPointerLeave={() => { S.current.hover = 0 }}>
             {cl.id}
           </button>
         ))}
@@ -453,29 +559,18 @@ export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
         )}
       </div>
 
-      {data && (
-        <div className="voo-panel voo-list">
-          <div className="voo-panel-h">Bolsões <span>{data.clusters.length > TAGS ? `${TAGS} maiores de ${data.clusters.length}` : `${data.clusters.length}`}</span></div>
-          {data.clusters.length === 0 && <p className="muted small">Nenhum bolsão maior que {fmt(MIN_CM3, 1)} cm³: pulmão sem enfisema visível.</p>}
-          {data.clusters.slice(0, TAGS).map((cl) => (
-            <button key={cl.id} className={`voo-row${cl.id === sel ? ' on' : ''}${cl.id === hoverId ? ' hover' : ''}`} onClick={() => flyTo(cl)}
-              onPointerEnter={() => { S.current.hover = cl.id; setHoverId(cl.id) }} onPointerLeave={() => { S.current.hover = 0; setHoverId(0) }}>
-              <span className="n">{cl.id}</span>
-              <span className="what">
-                <b>{fmt(cl.volumeCm3, cl.volumeCm3 < 10 ? 1 : 0)} cm³</b>
-                <i>{cl.side}, terço {cl.level}</i>
-              </span>
-              <span className="bar"><span style={{ width: `${Math.max(4, (100 * cl.volumeCm3) / maxVol)}%` }} /></span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {data && (
-        <div className="voo-panel voo-math" key={flying ? 'curva' : selected ? `b${selected.id}` : 'nivel'}>
-          {flying && hud.fs ? <CurveCard fs={hud.fs} legs={hud.legs} />
-            : selected ? <ClusterCard cl={selected} data={data} onOpenSlice={onOpenSlice} />
-            : <LevelCard data={data} hovered={hovered} lungL={lungL} />}
+      {data && selected && (
+        <div className="voo-panel voo-map">
+          <div className="voo-panel-h col">Bolsão {selected.id}<span>{fmt(selected.volumeCm3, selected.volumeCm3 < 10 ? 1 : 0)} cm³ · pulmão {selected.side} · terço {selected.level}</span></div>
+          <canvas ref={mapRef} className="map3d" style={{ height: MAP_H }} />
+          <div className="map-legend">
+            <span><i className="dot" />câmera</span>
+            <span><i className="cone" />para onde olha</span>
+            <b className={hud.inside === selected.id ? 'in' : ''}>{hud.inside === selected.id ? 'dentro do bolsão' : 'fora do bolsão'}</b>
+          </div>
+          <button className="vbtn see-slice" onClick={() => onOpenSlice(centerSlice)}>
+            Ver na tomografia · fatia {centerSlice + 1} <span>→</span>
+          </button>
         </div>
       )}
 
@@ -487,7 +582,10 @@ export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
               <button className="vbtn" onClick={() => stopFlight('free')}>■  Parar aqui</button>
             </>
           ) : (
-            <button className="vbtn primary" onClick={tour} disabled={!data.clusters.length}>▶  Percorrer os bolsões</button>
+            <>
+              <button className="vbtn primary" onClick={tour} disabled={!data.clusters.length}>▶  Percorrer os bolsões</button>
+              {hud.inside > 0 && <button className="vbtn" onClick={exitBulla}>↩  Sair do bolsão</button>}
+            </>
           )}
           <div className="seg">
             <button className={hud.mode === 'orbit' ? 'on' : ''} onClick={() => setMode('orbit')}>Por fora</button>
@@ -515,7 +613,9 @@ export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
       {data && (
         <div className="voo-hint">
           {hud.mode === 'orbit' && 'arraste para girar · roda para aproximar · clique num bolsão para ir até ele · W A S D para entrar'}
-          {hud.mode === 'free' && 'arraste para olhar · W A S D anda · Q E desce e sobe · Shift acelera · clique num bolsão para ir até ele'}
+          {hud.mode === 'free' && (hud.inside
+            ? `dentro do bolsão ${hud.inside} · arraste para olhar em volta · W A S D anda devagar · Q E desce e sobe`
+            : 'arraste para olhar · W A S D anda · Q E desce e sobe · Shift acelera · clique num bolsão para entrar nele')}
           {hud.mode === 'flight' && 'espaço pausa · Esc ou W A S D assume o controle'}
         </div>
       )}
@@ -532,104 +632,86 @@ export default function Lung3D({ data, loading, lungL, onOpenSlice }: {
   )
 }
 
-const stepHref = (k: (typeof STEPS)[number]['key']) => HREF.step(k)
+/**
+ * Mapa do bolsão escolhido: o bolsão sozinho, visto sempre do mesmo lugar (de frente para o paciente,
+ * como a vista inicial), desenhado uma vez só. Por cima, a cada quadro: a câmera (ponto) e o campo de
+ * visão dela (a pirâmide de visão cortada a uma distância fixa), projetados com a câmera do mapa.
+ */
+function drawMap(cv: HTMLCanvasElement | null, r: LungRenderer | null, data: Volume3D,
+  s: { sel: number; aspect: number; pos: V3; fwd: V3; fov: number; home: { az: number; el: number }; map: { key: string; img: HTMLCanvasElement; cam: Camera } | null }) {
+  const cl = data.clusters.find((c) => c.id === s.sel)
+  if (!cv || !cl) return
+  const W = cv.clientWidth, H = cv.clientHeight
+  if (!W || !H) return
+  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  const pw = Math.round(W * dpr), ph = Math.round(H * dpr)
+  if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph }
 
-/** Sem nada selecionado: o caminho do cálculo até as bolhas, e a superfície de nível. */
-function LevelCard({ data, hovered, lungL }: { data: Volume3D; hovered: Cluster | null; lungL: number | null }) {
-  const laa = (100 * data.lowCm3) / data.lungCm3
-  const chain: { k: (typeof STEPS)[number]['key']; tex: string; text: string }[] = [
-    { k: 'gradiente', tex: String.raw`\|\nabla f\|`, text: 'acende a parede do pulmão' },
-    { k: 'curva', tex: String.raw`f = c^*`, text: 'contorna o pulmão P' },
-    { k: 'ajuste', tex: String.raw`\min E`, text: 'suaviza a área A(z), com Lagrange' },
-    { k: 'volume', tex: String.raw`\textstyle\int A\,dz`, text: lungL ? `mede o pulmão: ${fmt(lungL, 2)} L` : 'mede o pulmão' },
-    { k: 'enfisema', tex: String.raw`f \le -950`, text: `ar demais: ${fmt(laa, 1)}% do pulmão` },
-  ]
-  return (
-    <>
-      <div className="voo-panel-h">Como o cálculo chega aqui <span>clique para ver a conta</span></div>
-      <ol className="chain">
-        {chain.map((c) => {
-          const s = STEPS.find((x) => x.key === c.k)!
-          return (
-            <li key={c.k}>
-              <a href={stepHref(c.k)}>
-                <span className="n">{s.n}</span>
-                <span className="what"><b>{s.label}</b> {c.text}</span>
-                <Tex inline className="t-tex">{c.tex}</Tex>
-              </a>
-            </li>
-          )
-        })}
-        <li className="here">
-          <span className="n">{VOO.n}</span>
-          <span className="what"><b>Bolsões</b> cada pedaço conexo de f ≤ −950 em 3D</span>
-          <Tex inline className="t-tex">{String.raw`\iiint_B dV`}</Tex>
-        </li>
-      </ol>
+  const key = `${data.examId}:${cl.id}:${pw}x${ph}`
+  if (!s.map || s.map.key !== key) {
+    if (!r) return
+    const [b0, b1] = cl.box
+    const center: V3 = [(b0[0] + b1[0]) / 2, (b0[1] + b1[1]) / 2, (b0[2] + b1[2]) / 2]
+    const R = 0.5 * len(sub(b1, b0))
+    const dir: V3 = [Math.cos(s.home.el) * Math.cos(s.home.az), Math.cos(s.home.el) * Math.sin(s.home.az), Math.sin(s.home.el)]
+    const dist = (R / Math.sin(MAP_FOV / 2)) * 0.78 // a diagonal da caixa sobra; o bolsão quase nunca chega nos cantos
+    const cam: Camera = { pos: add(center, mul(dir, dist)), fwd: mul(dir, -1), fovY: MAP_FOV }
+    const img = r.renderImage(cam, {
+      sel: 0, hover: 0, time: 0, near: 1, step: 0.5, cutZ: 1e9, vesselT: 1, showVessels: false, showAirways: false, showEmph: true,
+      inside: 0, lens: 0, insideRange: 15, only: cl.id, box0: b0, box1: b1,
+    }, pw, ph)
+    if (!img) return
+    const off = document.createElement('canvas')
+    off.width = pw; off.height = ph
+    off.getContext('2d')!.putImageData(img, 0, 0)
+    s.map = { key, img: off, cam }
+  }
 
-      <div className="voo-panel-h sub">Superfície de nível <span>f(x, y, z) = −950</span></div>
-      <p>Cada bolsão é uma região onde a densidade fica abaixo de −950 HU, separada do resto do pulmão pela superfície de nível. A parede dele é desenhada translúcida, como o tecido fino que sobra; o bolsão escolhido acende em laranja.</p>
-      <Tex className="formula slim">{String.raw`B = \{(x,y,z) \in P : f(x,y,z) \le -950\}`}</Tex>
-      <p>Para iluminar cada ponto da superfície, a normal vem do gradiente, como na etapa 01, agora com três variáveis:</p>
-      <Tex className="formula slim">{String.raw`\vec n = -\frac{\nabla F}{\|\nabla F\|},\quad \nabla F = \left(\tfrac{\partial F}{\partial x}, \tfrac{\partial F}{\partial y}, \tfrac{\partial F}{\partial z}\right)`}</Tex>
-
-      <div className="voo-panel-h sub">A luz também é cálculo <span>lanterna na câmera</span></div>
-      <p>A luz sai da câmera, como num broncoscópio, e enfraquece com o quadrado da distância d. O quanto cada ponto recebe vem do produto escalar entre a normal e a direção da luz:</p>
-      <Tex className="formula slim">{String.raw`I = \frac{\max(\vec n \cdot \vec L,\,0)}{1 + (d/d_0)^2}`}</Tex>
-      <p>O relevo da parede vem do próprio exame: a parte do gradiente da densidade que é tangente à superfície entorta um pouco a normal.</p>
-      <Tex className="formula slim">{String.raw`\vec n' \propto \vec n - k\,\big(\nabla f - (\nabla f\cdot\vec n)\,\vec n\big)`}</Tex>
-      <p className="muted small">
-        {hovered
-          ? <>Bolsão {hovered.id}: {fmt(hovered.volumeCm3, 1)} cm³, pulmão {hovered.side}. Clique para ir até ele.</>
-          : <>{data.totalClusters.toLocaleString('pt-BR')} pedaços conexos no total. {data.clusters.length ? <>Desenhamos os {data.clusters.length} com mais de {fmt(MIN_CM3, 1)} cm³</> : <>Nenhum passa de {fmt(MIN_CM3, 1)} cm³: pulmão sem bolsões</>}; os {data.airwayPieces} que encostam na traqueia ou nos brônquios são via aérea, não enfisema.</>}
-      </p>
-    </>
-  )
-}
-
-/** Um bolsão: volume como integral tripla e centróide. */
-function ClusterCard({ cl, data, onOpenSlice }: { cl: Cluster; data: Volume3D; onOpenSlice: (i: number) => void }) {
-  const [dx, dy, dz] = data.vox
-  const vMm3 = dx * dy * dz
-  const c = useMemo(() => cl.c.map((v) => v) as V3, [cl])
-  // fatia do exame que passa pelo centróide (base 0), a mesma conta do rótulo do corte
-  const centerSlice = data.k0 + Math.max(0, Math.round(cl.c[2] / data.vox[2] - 0.5))
-  const frac = (100 * cl.volumeCm3) / data.lungCm3
-  return (
-    <>
-      <div className="voo-panel-h col">Bolsão {cl.id}<span>pulmão {cl.side} · terço {cl.level} · fatias {cl.slices[0]} a {cl.slices[1]}</span></div>
-      <div className="voo-big"><b>{fmt(cl.volumeCm3, cl.volumeCm3 < 10 ? 2 : 1)}</b> cm³</div>
-      <p>O volume é uma integral tripla sobre o bolsão. Cada voxel é uma caixinha Δx·Δy·Δz, e a integral vira uma soma:</p>
-      <Tex className="formula slim">{String.raw`\begin{aligned} V &= \iiint_B dV \approx N\,\Delta x\,\Delta y\,\Delta z \\ &= ${cl.voxels.toLocaleString('pt-BR').replace(/\./g, '\\,')} \times ${tn(vMm3, 2)}\ \text{mm}^3 \end{aligned}`}</Tex>
-      <p>O centro é o centróide, a média de x, y e z ponderada pelo volume:</p>
-      <Tex className="formula slim">{String.raw`\begin{aligned} \bar x &= \frac{1}{V}\iiint_B x\,dV \\ (\bar x, \bar y, \bar z) &= (${tn(c[0], 0)},\ ${tn(c[1], 0)},\ ${tn(c[2], 0)})\ \text{mm} \end{aligned}`}</Tex>
-      <p>Comparado ao pulmão inteiro (a mesma razão de integrais do %LAA, só que para um bolsão):</p>
-      <Tex className="formula slim">{String.raw`\frac{V_B}{V_P} = \frac{${tn(cl.volumeCm3, 1)}\ \text{cm}^3}{${tn(data.lungCm3, 0)}\ \text{cm}^3} = ${tn(frac, frac < 0.1 ? 3 : 2)}\%`}</Tex>
-      <div className="voo-facts">
-        <div><span>densidade média</span><b>{fmt(cl.meanHu, 0)} HU</b></div>
-        <div><span>esfera de mesmo volume</span><b>r = {fmt(cl.r, 1)} mm</b></div>
-      </div>
-      <button className="vbtn see-slice" onClick={() => onOpenSlice(centerSlice)}>
-        Ver na tomografia · fatia {centerSlice + 1} <span>→</span>
-      </button>
-    </>
-  )
-}
-
-/** Durante o voo: a curva r(t), o comprimento de arco e a velocidade. */
-function CurveCard({ fs, legs }: { fs: FlightState; legs: number }) {
-  return (
-    <>
-      <div className="voo-panel-h">A câmera numa curva <span>trecho {fs.leg + 1} de {legs}</span></div>
-      <p>Cada trecho do caminho é um polinômio cúbico em t ∈ [0, 1]. Nas emendas r e r′ são contínuas, por isso o voo não dá trancos:</p>
-      <Tex className="formula slim">{String.raw`\vec r_i(t) = \vec a_i + \vec b_i\,t + \vec c_i\,t^2 + \vec d_i\,t^3`}</Tex>
-      <p>Para controlar a velocidade, medimos o comprimento de arco:</p>
-      <Tex className="formula slim">{String.raw`s(t) = \int_0^{t} \|\vec r\,'(\tau)\|\,d\tau = ${tn(fs.s, 0)}\ \text{de}\ ${tn(fs.L, 0)}\ \text{mm}`}</Tex>
-      <div className="voo-facts">
-        <div><span>t</span><b>{fmt(fs.u, 2)}</b></div>
-        <div><span>velocidade ‖r′‖</span><b>{fmt(fs.speed, 0)} mm/s</b></div>
-      </div>
-      <div className="voo-progress"><div style={{ width: `${(100 * fs.s) / (fs.L || 1)}%` }} /></div>
-    </>
-  )
+  const ctx = cv.getContext('2d')!
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
+  ctx.drawImage(s.map.img, 0, 0)
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  const mc = s.map.cam
+  const p = project(s.pos, mc, W, H)
+  if (!p) return
+  const onMap = p.x >= 0 && p.x <= W && p.y >= 0 && p.y <= H
+  if (onMap) {
+    // campo de visão: os quatro cantos da imagem da câmera a uma distância D, ligados à câmera
+    const D = 0.14 * len(sub(cl.box[1], cl.box[0]))
+    const { r, u } = cameraBasis(s.fwd)
+    const ty = Math.tan(s.fov / 2), tx = ty * s.aspect
+    const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => project(add(s.pos, mul(add(add(s.fwd, mul(r, a * tx)), mul(u, b * ty)), D)), mc, W, H))
+    if (corners.every(Boolean)) {
+      const c = corners as { x: number; y: number }[]
+      ctx.fillStyle = 'rgba(120, 190, 255, 0.16)'
+      ctx.strokeStyle = 'rgba(150, 205, 255, 0.75)'
+      ctx.lineWidth = 1
+      for (let i = 0; i < 4; i++) {
+        const q = c[i], n = c[(i + 1) % 4]
+        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.lineTo(n.x, n.y); ctx.closePath(); ctx.fill()
+      }
+      ctx.beginPath()
+      c.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)))
+      ctx.closePath(); ctx.stroke()
+      ctx.beginPath()
+      c.forEach((q) => { ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y) })
+      ctx.stroke()
+      // eixo do olhar
+      const f = project(add(s.pos, mul(s.fwd, D)), mc, W, H)
+      if (f) { ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(f.x, f.y); ctx.stroke(); ctx.setLineDash([]) }
+    }
+    ctx.beginPath(); ctx.arc(p.x, p.y, 4.5, 0, Math.PI * 2)
+    ctx.fillStyle = '#fff'; ctx.fill()
+    ctx.lineWidth = 2; ctx.strokeStyle = '#4a9cff'; ctx.stroke()
+  } else {
+    // câmera longe do bolsão: uma seta na borda apontando para onde ela está
+    const cx = W / 2, cy = H / 2
+    const ang = Math.atan2(p.y - cy, p.x - cx)
+    const k = Math.min((W / 2 - 12) / Math.abs(Math.cos(ang) || 1e-6), (H / 2 - 12) / Math.abs(Math.sin(ang) || 1e-6))
+    const x = cx + Math.cos(ang) * k, y = cy + Math.sin(ang) * k
+    ctx.save(); ctx.translate(x, y); ctx.rotate(ang)
+    ctx.beginPath(); ctx.moveTo(7, 0); ctx.lineTo(-5, -5); ctx.lineTo(-5, 5); ctx.closePath()
+    ctx.fillStyle = 'rgba(150, 205, 255, 0.9)'; ctx.fill()
+    ctx.restore()
+  }
 }

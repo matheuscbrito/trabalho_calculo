@@ -8,6 +8,10 @@
 // O visual imita o que o médico vê numa broncoscopia: fundo preto, uma lanterna presa à câmera que
 // enfraquece com 1/r², brilho de tecido úmido (GGX + Fresnel) e relevo tirado da própria densidade da
 // tomografia. Os bolsões e os vasos são paredes translúcidas: o raio passa por elas acumulando cor.
+//
+// Quando a câmera entra num bolsão a cena vira uma endoscopia: a parede de dentro fica opaca,
+// úmida (uma película de muco por cima do tecido, com brilho próprio), com capilares; a única luz é a da ponta da câmera, num facho que cai com 1/r², faz sombra nas dobras e
+// deixa o fundo escuro. A lente é grande-angular com distorção em barril e imagem redonda.
 
 import type { V3, Volume3D } from './volume3d'
 
@@ -28,6 +32,12 @@ export interface DrawOptions {
   showVessels: boolean
   showAirways: boolean
   showEmph: boolean
+  inside: number // 0..1: quanto a câmera está dentro de um bolsão (suavizado no tempo)
+  lens: number // 0..1: ótica do endoscópio (vinheta, distorção), cresce durante a entrada
+  insideRange: number // alcance da lanterna dentro do bolsão (mm)
+  only?: number // mapa: desenha só este bolsão, sozinho, sem o resto do pulmão
+  box0?: V3 // mapa: caixa do bolsão (mm)
+  box1?: V3
 }
 
 const VS = `#version 300 es
@@ -50,6 +60,9 @@ uniform vec3 uCam, uF, uR, uU;
 uniform vec2 uTan;
 uniform float uSel, uHover, uTime, uNear, uStep, uCutZ, uVesT;
 uniform float uShowVes, uShowAir, uShowEmph;
+uniform float uInside, uInRange, uLens;
+uniform float uOnly;
+uniform vec3 uBox0, uBox1;
 in vec2 vUv;
 out vec4 outColor;
 
@@ -61,6 +74,8 @@ const vec3 EMPH = vec3(1.0, 0.48, 0.24);       // laranja do bolsão em foco
 const vec3 WALL = vec3(0.74, 0.55, 0.52);      // parede do bolsão: tecido rosado-acinzentado
 const vec3 VESSEL = vec3(0.42, 0.13, 0.15);    // vasos: vermelho escuro, pouco saturado
 const vec3 MUCOSA = vec3(0.84, 0.58, 0.55);    // brônquios: mucosa clara
+const vec3 PLEURA = vec3(0.80, 0.50, 0.46);    // parede do bolsão vista por dentro: rosa-salmão
+const vec3 CAPIL = vec3(0.50, 0.06, 0.08);     // capilares
 
 vec4 S(vec3 p) { return texture(uVol, p / uSize); }
 float den(vec3 p) { return texture(uDen, p / uSize).r; }
@@ -116,6 +131,21 @@ vec3 gradNoise(vec3 x) {
 }
 // tira de um vetor a parte na direção da normal: o que sobra é tangente à superfície
 vec3 tangential(vec3 g, vec3 n) { return g - dot(g, n) * n; }
+// ruído "em crista": 1 − |2r − 1| é máximo onde r = ½, uma superfície de nível do ruído. Na parede
+// isso vira uma rede de linhas finas e tortas, como capilares.
+float ridge(vec3 x) { return 1.0 - abs(2.0 * vnoise(x) - 1.0); }
+
+// brilho especular GGX com Fresnel de Schlick (f0 = refletância de frente)
+float ggx(vec3 n, vec3 L, vec3 V, float rough, float f0) {
+  vec3 H = normalize(L + V);
+  float nl = max(dot(n, L), 0.0), nv = max(dot(n, V), 1e-3), nh = max(dot(n, H), 0.0);
+  float a2 = rough * rough * rough * rough;
+  float D = a2 / (PI * pow(nh * nh * (a2 - 1.0) + 1.0, 2.0));
+  float k = (rough + 1.0) * (rough + 1.0) / 8.0;
+  float G = nv / (nv * (1.0 - k) + k) * nl / (nl * (1.0 - k) + k);
+  float F = f0 + (1.0 - f0) * pow(1.0 - max(dot(H, V), 0.0), 5.0);
+  return D * G * F / max(4.0 * nv * nl, 1e-3) * nl;
+}
 
 // Alcance da lanterna: perto quando a câmera está dentro do pulmão, longe quando orbita por fora.
 float lightRange() {
@@ -143,7 +173,7 @@ vec3 shade(vec3 p, vec3 n, vec3 rd, vec3 base, float rough, float wrap, float lr
   float F = 0.03 + 0.97 * pow(1.0 - max(dot(H, V), 0.0), 5.0);
   float spec = D * G * F / max(4.0 * nv * nlp, 1e-3) * nlp;
   // luz de preenchimento bem fraca, de cima (cabeça do paciente), para o lado escuro não sumir
-  float fill = 0.06 * (0.6 + 0.4 * n.z);
+  float fill = 0.06 * (0.6 + 0.4 * n.z) * (1.0 - uInside); // dentro do bolsão só a lanterna ilumina
   return base * (dif * att * 1.2 + fill) * ao + vec3(1.0, 0.96, 0.92) * spec * att * 0.9 * ao;
 }
 // oclusão ambiente: anda ao longo da normal e soma quanto tecido aparece (uma soma de Riemann
@@ -158,12 +188,115 @@ float occlusion(vec3 p, vec3 n) {
   }
   return clamp(1.0 - 0.42 * o, 0.25, 1.0);
 }
+// Sombra: anda do ponto até a lanterna; se no caminho o raio sai do bolsão (uma dobra da parede)
+// ou cruza um septo, a luz não chega inteira.
+float shadowTo(vec3 p, vec3 lp) {
+  vec3 dv = lp - p;
+  float L = length(dv);
+  dv /= L;
+  float sh = 1.0, t = 1.0;
+  float h = max(0.6, L / 14.0);
+  for (int i = 0; i < 14; i++) {
+    if (t > L - 0.8) break;
+    vec3 q = p + dv * t;
+    sh = min(sh, smoothstep(ET - 0.16, ET + 0.02, S(q).b));
+    sh -= smoothstep(0.075, 0.13, den(q)) * 0.07;
+    t += h;
+  }
+  return clamp(sh, 0.12, 1.0);
+}
+// oclusão dentro do bolsão: nas reentrâncias, andando pela normal logo se volta para dentro da parede
+float cavityAO(vec3 p, vec3 n) {
+  float o = 0.0;
+  for (int i = 1; i <= 3; i++) o += (1.0 - smoothstep(ET, ET + 0.3, S(p + n * float(i) * 1.5).b)) / float(i);
+  return clamp(1.0 - 0.45 * o, 0.3, 1.0);
+}
+// A parede do bolsão vista por dentro, como numa endoscopia.
+//  - relevo: gradiente da densidade do exame + duas escalas de ruído (dobras e microrrelevo)
+//  - cor: tecido rosado, capilares (cristas do ruído). É ilustração: a tomografia não mostra cor nem
+//    vasos desse tamanho; do exame vêm só a forma da parede e o relevo
+//  - luz: lanterna na ponta (duas fibras ao lado da lente), facho com borda, 1/r², sombra e oclusão
+//  - umidade: tecido fosco por baixo + película de muco lisa por cima (verniz GGX quase espelhado),
+//    com espessura variável, por isso o brilho aparece em manchas e se mexe com a câmera
+vec3 wetWall(vec3 p, vec3 n, vec3 rd) {
+  vec3 b = tangential(gradDen(p - n * uVox.x), n) * 2.2 + tangential(gradNoise(p * 0.7), n) * 0.5 + tangential(gradNoise(p * 2.4 + 3.0), n) * 0.14;
+  vec3 nb = normalize(n - b);
+  // vasos maiores e mais escuros em manchas (onde passam), capilares finos e claros no resto
+  float patchy = smoothstep(0.35, 0.7, vnoise(p * 0.12 + 21.0));
+  float cap = max(smoothstep(0.955, 0.988, ridge(p * 0.3)) * mix(0.35, 1.0, patchy), 0.35 * smoothstep(0.965, 0.992, ridge(p * 0.95 + 11.0)) * patchy);
+  vec3 base = PLEURA * mix(0.8, 1.12, fbm(p * 0.2));
+  base = mix(base, CAPIL, cap * 0.6);
+
+  vec3 lp = uCam + uU * 1.2 + uR * 1.6 + uF * 0.5;
+  vec3 Ld = lp - p;
+  float d = length(Ld);
+  vec3 L = Ld / d, V = -rd;
+  float att = 1.0 / (1.0 + (d / uInRange) * (d / uInRange));
+  float cone = mix(0.16, 1.0, smoothstep(0.40, 0.93, dot(-L, uF)));
+  float lit = att * cone * shadowTo(p + n * 0.5, lp);
+  float ao = cavityAO(p, n);
+
+  float nl = dot(nb, L);
+  float dif = max((nl + 0.25) / 1.25, 0.0);
+  // luz que entra no tecido e sai avermelhada (o sangue absorve o verde e o azul): mais visível de lado
+  vec3 sss = base * vec3(1.0, 0.30, 0.26) * pow(1.0 - clamp(nl, 0.0, 1.0), 2.0) * 0.4;
+  float spec = ggx(nb, L, V, 0.5, 0.03);
+  float film = fbm(p * 0.5 + 5.0);
+  vec3 nc = normalize(n - b * 0.3); // o muco alisa o relevo
+  float coat = min(ggx(nc, L, V, mix(0.1, 0.3, film), 0.02), 20.0) * smoothstep(0.2, 0.5, film + 0.15);
+  return (base * dif * 1.05 + sss) * lit * ao + vec3(1.0, 0.97, 0.93) * (spec * 0.35 + coat * 1.1) * lit;
+}
+
 // exposição: perto de 0 é quase linear e os brilhos fortes saturam suavemente em vez de estourar
 vec3 filmic(vec3 c) { return 1.0 - exp(-max(c, 0.0) * 1.25); }
 
+// Mapa: um bolsão sozinho, translúcido dos dois lados (a câmera aparece por dentro dele),
+// com a luz de um ponto fixo. O raio só anda dentro da caixa do bolsão.
+vec3 miniMap(vec3 ro, vec3 rd) {
+  vec3 bg = vec3(0.03, 0.038, 0.05);
+  vec3 b0 = max(uBox0, vec3(0.0)), b1 = min(uBox1, uSize);
+  vec3 inv = 1.0 / rd;
+  vec3 qa = (b0 - ro) * inv, qb = (b1 - ro) * inv;
+  vec3 lo = min(qa, qb), hi = max(qa, qb);
+  float t0 = max(max(lo.x, lo.y), lo.z), t1 = min(min(hi.x, hi.y), hi.z);
+  if (t1 <= max(t0, 0.0)) return bg;
+  float st = max(0.3, length(b1 - b0) / 500.0);
+  float t = max(t0, 0.0);
+  float pE = S(ro + rd * t).b;
+  vec3 col = vec3(0.0);
+  float a = 0.0;
+  float lr = length(uCam - 0.5 * (b0 + b1)) * 4.0;
+  for (int i = 0; i < 1600; i++) {
+    t += st;
+    if (t > t1 || a > 0.97) break;
+    vec3 p = ro + rd * t;
+    float e = S(p).b;
+    if ((e - ET) * (pE - ET) < 0.0) {
+      bool entering = e > pE;
+      uint id = idAt(p + (entering ? rd : -rd) * uVox.x * 1.5);
+      if (id == 0u) id = idAt(p + (entering ? rd : -rd) * uVox.x * 3.0);
+      if (abs(float(id) - uOnly) < 0.5) {
+        vec3 n = -normalize(grad(p, 0) + 1e-6);
+        if (dot(n, rd) > 0.0) n = -n;
+        float fr = pow(1.0 - abs(dot(n, rd)), 2.0);
+        vec3 c = shade(p, n, rd, mix(WALL, EMPH, 0.7), 0.4, 0.5, lr, 1.0) + fr * EMPH * 0.25;
+        float al = (entering ? 0.3 : 0.18) + 0.45 * fr;
+        col += (1.0 - a) * c * al; a += (1.0 - a) * al;
+      }
+    }
+    pE = e;
+  }
+  return filmic(col) + bg * (1.0 - a);
+}
+
+
 void main() {
-  vec3 rd = normalize(uF + vUv.x * uTan.x * uR + vUv.y * uTan.y * uU);
+  // lente de endoscópio: grande-angular com distorção em barril (cresce com o quadrado do raio)
+  vec2 asp = vec2(uTan.x / uTan.y, 1.0);
+  vec2 uv = vUv * (1.0 + 0.12 * uLens * dot(vUv * asp, vUv * asp));
+  vec3 rd = normalize(uF + uv.x * uTan.x * uR + uv.y * uTan.y * uU);
   rd += vec3(1e-6);
+  if (uOnly > 0.5) { outColor = vec4(miniMap(uCam, rd), 1.0); return; }
   vec3 ro = uCam;
   vec3 col = vec3(0.0);
   float a = 0.0;
@@ -188,6 +321,7 @@ void main() {
   vec4 s = S(ro + rd * t);
   float pE = s.b, pV = s.a, pA = s.g, pR = s.r;
   bool inVessel = pV > uVesT; // câmera dentro de um vaso: atravessa sem desenhar a parede por dentro
+  bool camIn = uInside > 0.01 && pE > ET; // o raio começa dentro do bolsão: a primeira parede é opaca
   bool hit = false;
   float st = uStep;
   float walls = 0.0; // paredes de bolsão já atravessadas (as de trás contam menos)
@@ -237,14 +371,32 @@ void main() {
       c += glow * EMPH + (sel || hov ? fr * EMPH * 0.6 : vec3(0.0));
       float al = (0.30 + 0.62 * fr) * (entering ? 1.0 : 0.6) / (1.0 + 0.5 * walls);
       if (sel || hov) al = max(al, 0.42);
+      if (camIn && walls < 0.5 && !entering) {
+        // parede do bolsão em que a câmera está: bisseção acha F = nível e a parede vira superfície opaca
+        float ta = t - st, tb = t;
+        float fa = fld(ro + rd * ta, 0) - ET;
+        for (int j = 0; j < 6; j++) {
+          float tm = 0.5 * (ta + tb);
+          float fm = fld(ro + rd * tm, 0) - ET;
+          if ((fm < 0.0) == (fa < 0.0)) { ta = tm; fa = fm; } else tb = tm;
+        }
+        vec3 ph = ro + rd * (0.5 * (ta + tb));
+        vec3 nw = normalize(grad(ph, 0) + 1e-6); // o campo cresce para dentro: ∇F aponta para a câmera
+        if (dot(nw, rd) > 0.0) nw = -nw;
+        c = mix(c, wetWall(ph, nw, rd), uInside);
+        al = mix(al, 1.0, uInside);
+      }
       col += (1.0 - a) * c * al; a += (1.0 - a) * al;
       walls += 1.0;
     }
     // dentro do bolsão sobra o que não se rompeu: septos finos, onde a densidade sobe um pouco
     if (uShowEmph > 0.5 && e > 0.55) {
       float dn = den(p);
-      float al = smoothstep(0.055, 0.11, dn) * 0.06 * st;
-      col += (1.0 - a) * WALL * 0.35 * al; a += (1.0 - a) * al;
+      float al = smoothstep(0.055, 0.11, dn) * mix(0.06, 0.1, uInside) * st;
+      // por dentro, os septos só aparecem onde a lanterna alcança
+      float lt = 1.0 / (1.0 + (t / uInRange) * (t / uInRange));
+      vec3 sc = mix(WALL * 0.35, PLEURA * 0.8 * lt, uInside);
+      col += (1.0 - a) * sc * al; a += (1.0 - a) * al;
     }
 
     // vasos: superfície translúcida, que some com a distância e não esconde os bolsões atrás
@@ -286,7 +438,11 @@ void main() {
   }
   // exposição filmica e uma vinheta leve, como na imagem de uma ótica
   outc = filmic(outc);
-  outc *= 1.0 - 0.28 * smoothstep(0.55, 1.6, length(vUv * vec2(uTan.x / uTan.y, 1.0)));
+  float rr = length(vUv * asp);
+  outc *= 1.0 - mix(0.28, 0.38, uLens) * smoothstep(mix(0.55, 0.75, uLens), 1.8, rr);
+  // imagem redonda da ótica, com borda preta: na entrada o círculo vem de fora e fecha até o tamanho final
+  float rim = mix(3.2, 1.5, uLens);
+  outc *= 1.0 - smoothstep(rim, rim + 0.4, rr);
   outColor = vec4(outc, 1.0);
 }`
 
@@ -342,7 +498,7 @@ export class LungRenderer {
     gl.linkProgram(p)
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? 'erro no programa')
     this.prog = p
-    for (const n of ['uVol', 'uId', 'uDen', 'uSize', 'uVox', 'uCam', 'uF', 'uR', 'uU', 'uTan', 'uSel', 'uHover', 'uTime', 'uNear', 'uStep', 'uCutZ', 'uVesT', 'uShowVes', 'uShowAir', 'uShowEmph'])
+    for (const n of ['uVol', 'uId', 'uDen', 'uSize', 'uVox', 'uCam', 'uF', 'uR', 'uU', 'uTan', 'uSel', 'uHover', 'uTime', 'uNear', 'uStep', 'uCutZ', 'uVesT', 'uShowVes', 'uShowAir', 'uShowEmph', 'uInside', 'uInRange', 'uLens', 'uOnly', 'uBox0', 'uBox1'])
       this.loc[n] = gl.getUniformLocation(p, n)
     this.vao = gl.createVertexArray()!
   }
@@ -382,10 +538,9 @@ export class LungRenderer {
     this.size = [v.nx * v.vox[0], v.ny * v.vox[1], v.nz * v.vox[2]]
   }
 
-  draw(cam: Camera, o: DrawOptions) {
+  draw(cam: Camera, o: DrawOptions, w = this.canvas.width, h = this.canvas.height) {
     const gl = this.gl, L = this.loc
     if (!this.texVol) return
-    const { width: w, height: h } = this.canvas
     gl.viewport(0, 0, w, h)
     gl.useProgram(this.prog)
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_3D, this.texVol)
@@ -413,8 +568,37 @@ export class LungRenderer {
     gl.uniform1f(L.uShowVes, o.showVessels ? 1 : 0)
     gl.uniform1f(L.uShowAir, o.showAirways ? 1 : 0)
     gl.uniform1f(L.uShowEmph, o.showEmph ? 1 : 0)
+    gl.uniform1f(L.uInside, o.inside)
+    gl.uniform1f(L.uLens, o.lens)
+    gl.uniform1f(L.uOnly, o.only ?? 0)
+    gl.uniform3fv(L.uBox0, o.box0 ?? [0, 0, 0])
+    gl.uniform3fv(L.uBox1, o.box1 ?? this.size)
+    gl.uniform1f(L.uInRange, o.insideRange)
     gl.bindVertexArray(this.vao)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
+  }
+
+  /** Desenha uma vez, fora da tela, e devolve a imagem (o mapa do bolsão é estático). */
+  renderImage(cam: Camera, o: DrawOptions, w: number, h: number): ImageData | null {
+    const gl = this.gl
+    if (!this.texVol) return null
+    const tex = gl.createTexture()
+    gl.activeTexture(gl.TEXTURE3)
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+    const fb = gl.createFramebuffer()
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0)
+    this.draw(cam, o, w, h)
+    const px = new Uint8Array(w * h * 4)
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.deleteFramebuffer(fb)
+    gl.deleteTexture(tex)
+    // a placa de vídeo entrega de baixo para cima: inverte as linhas
+    const img = new ImageData(w, h)
+    for (let y = 0; y < h; y++) img.data.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4)
+    return img
   }
 
   /** Tempo real de um quadro na placa de vídeo (ms): desenha e espera terminar. */

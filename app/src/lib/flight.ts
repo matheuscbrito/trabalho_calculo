@@ -91,6 +91,8 @@ export interface FlightState {
   L: number // comprimento do trecho (mm)
   speed: number // ‖dr/dτ‖ em mm/s
   dwelling: boolean
+  dwellT: number // segundos parado no fim do trecho
+  dwellDur: number // duração da parada
   done: boolean
   stop: number
 }
@@ -99,12 +101,12 @@ const ease = (x: number) => (1 - Math.cos(Math.PI * x)) / 2 // começa e termina
 const easeD = (x: number) => (Math.PI / 2) * Math.sin(Math.PI * x)
 
 /** Monta o voo: duração de cada trecho proporcional ao comprimento dele. */
-export function makeFlight(points: V3[], looks: V3[], stops: number[], { speed = 95, dwell = 2.6, minTravel = 1.6 } = {}): Flight {
+export function makeFlight(points: V3[], looks: V3[], stops: number[], { speed = 95, dwell = 2.6, minTravel = 1.6, dwells }: { speed?: number; dwell?: number; minTravel?: number; dwells?: number[] } = {}): Flight {
   const path = new Spline(points)
   const lk = new Spline(looks)
   const legs = path.lengths.map((L, i) => ({
     travel: Math.max(minTravel, 0.9 + L / speed),
-    dwell: stops[i] ? dwell : 0,
+    dwell: dwells?.[i] ?? (stops[i] ? dwell : 0),
   }))
   return { path, looks: lk, legs, stops }
 }
@@ -128,6 +130,8 @@ export function flightAt(f: Flight, time: number): FlightState {
         pos, fwd, leg: i, u, s, L,
         speed: x < 1 ? (L * easeD(x)) / travel : 0,
         dwelling: x >= 1,
+        dwellT: Math.max(0, tt - travel),
+        dwellDur: dwell,
         done: i === f.legs.length - 1 && tt >= travel + dwell,
         stop: x >= 1 ? f.stops[i] : 0,
       }
