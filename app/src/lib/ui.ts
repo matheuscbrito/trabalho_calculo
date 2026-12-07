@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 
-/** As quatro etapas do cálculo. `view` é o modo da fatia no Viewer (1 gradiente, 2 curva, 3 máscara). */
+/** As etapas do cálculo. `view` é o modo da fatia no Viewer (1 gradiente, 2 curva, 3 máscara, 4 enfisema). */
 export const STEPS = [
   { key: 'gradiente', n: '01', label: 'Gradiente', idea: 'A borda é onde a imagem muda mais rápido', view: 1 },
   { key: 'curva', n: '02', label: 'Curva de nível', idea: 'O maior gradiente escolhe o limiar', view: 2 },
   { key: 'ajuste', n: '03', label: 'Ajuste', idea: 'Uma curva suave para as áreas, com Lagrange', view: 3 },
   { key: 'volume', n: '04', label: 'Volume', idea: 'Somar as fatias é integrar', view: 3 },
+  { key: 'enfisema', n: '05', label: 'Enfisema', idea: 'Quanto do pulmão virou ar demais', view: 4 },
 ] as const
 export type StepKey = (typeof STEPS)[number]['key']
 

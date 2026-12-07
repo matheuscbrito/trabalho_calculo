@@ -1,4 +1,5 @@
 import type { ExamFiles } from './dicom'
+import type { Emphysema } from './emphysema'
 import type { Fit, ThresholdCurve } from './pipeline'
 
 export type Stage = 'leitura' | 'gradiente' | 'limiar' | 'segmentacao' | 'ajuste' | 'pronto'
@@ -19,6 +20,7 @@ export interface ExamSummary {
   threshold: ThresholdCurve
   fit: Fit
   volumes: { riemann: number; fit: number; gabarito: number } // litros
+  emphysema: Emphysema // histogramas de densidade dentro do pulmão (etapa 5)
   thumbs: Uint8ClampedArray[] // RGBA THUMB×THUMB por fatia: TC + máscara
   contours: { slice: number; roi: string; points: Float32Array }[]
   timings: Record<string, number> // ms por etapa
@@ -29,6 +31,7 @@ export interface SliceData {
   hu: Int16Array
   grad: Float32Array
   mask: Uint8Array
+  airway: Uint8Array // vias aéreas grandes (excluídas da medida de enfisema)
 }
 
 export type ToWorker =

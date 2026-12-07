@@ -3,6 +3,7 @@
 import { loadContours, loadVolume, type ExamFiles, type Volume } from './lib/dicom'
 import { fitConstrained, gradientMagnitude, riemannVolume, segment, thresholdCurve } from './lib/pipeline'
 import { DATA_URL } from './lib/data'
+import { airwayMasks, emphysemaStats } from './lib/emphysema'
 import { THUMB, type ExamSummary, type FromWorker, type Stage, type ToWorker } from './lib/types'
 
 const post = (msg: FromWorker, transfer: Transferable[] = []) => self.postMessage(msg, transfer)
@@ -12,6 +13,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0)) // deixa as mensagens de
 let vol: Volume | null = null
 let grads: Float32Array[] = []
 let masks: Uint8Array[] = []
+let airways: Uint8Array[] = []
 let summary: ExamSummary | null = null
 
 self.onmessage = async (e: MessageEvent<ToWorker>) => {
@@ -53,6 +55,9 @@ async function load(exam: ExamFiles) {
   masks = segment(vol, threshold.cStar)
   const pxArea = vol.dx * vol.dy
   const areas = masks.map((m) => { let c = 0; for (let i = 0; i < m.length; i++) c += m[i]; return c * pxArea })
+  // 5. Enfisema: densidades dentro da máscara, sem traqueia e brônquios principais
+  airways = airwayMasks(vol, masks)
+  const emphysema = emphysemaStats(vol, masks, airways)
   lap('segmentacao')
 
   // Gabarito: soma das áreas dos contornos do especialista em cada fatia
@@ -95,6 +100,7 @@ async function load(exam: ExamFiles) {
       fit: fit.volumeMm3 / 1e6,
       gabarito: riemannVolume(gtAreas, vol.dz) / 1e6,
     },
+    emphysema,
     thumbs: vol.slices.map((s, i) => thumbnail(s.hu, masks[i], vol!.rows, vol!.cols)),
     contours: sliceContours,
     timings,
@@ -110,8 +116,9 @@ function sendSlice(index: number) {
     hu: vol.slices[index].hu.slice(),
     grad: grads[index].slice(),
     mask: masks[index].slice(),
+    airway: airways[index].slice(),
   }
-  post({ type: 'slice', data }, [data.hu.buffer, data.grad.buffer, data.mask.buffer])
+  post({ type: 'slice', data }, [data.hu.buffer, data.grad.buffer, data.mask.buffer, data.airway.buffer])
 }
 
 function refit(degree: number) {

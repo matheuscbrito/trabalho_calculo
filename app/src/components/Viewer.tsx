@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import type { ExamSummary, SliceData } from '../lib/types'
 import { fmt, GRAD_LUT } from '../lib/ui'
 import { partials, type Probe } from './CalcCard'
@@ -15,6 +15,7 @@ interface Props {
   pinned: boolean
   onProbe: (p: Probe, click: boolean) => void
   captureWheel?: boolean // false: a roda do mouse rola a página normalmente
+  laaT?: number // etapa 5: limiar do enfisema (HU)
 }
 
 // Janela de pulmão: nível −600 HU, largura 1500 HU
@@ -22,12 +23,13 @@ const W_LO = -1350
 const W_HI = 150
 const R_BOX = 2 // a vizinhança 5×5 mostrada no card "Cálculo ao vivo"
 
-export default function Viewer({ summary, data, sliceIndex, step, layers, cLevel, onWheel, probe, pinned, onProbe, captureWheel = true }: Props) {
+export default function Viewer({ summary, data, sliceIndex, step, layers, cLevel, onWheel, probe, pinned, onProbe, captureWheel = true, laaT = -950 }: Props) {
   const gray = useRef<HTMLCanvasElement>(null)
   const grad = useRef<HTMLCanvasElement>(null)
   const level = useRef<HTMLCanvasElement>(null)
   const mask = useRef<HTMLCanvasElement>(null)
   const gt = useRef<HTMLCanvasElement>(null)
+  const emph = useRef<HTMLCanvasElement>(null)
   const root = useRef<HTMLDivElement>(null)
   const { rows, cols } = summary
 
@@ -93,6 +95,26 @@ export default function Viewer({ summary, data, sliceIndex, step, layers, cLevel
     level.current!.getContext('2d')!.putImageData(img, 0, 0)
   }, [data, cLevel, rows, cols])
 
+  // Enfisema: voxels do pulmão com f ≤ limiar, pintados de laranja forte
+  const emphPct = useMemo(() => {
+    if (!data) return 0
+    let low = 0, lung = 0
+    for (let i = 0; i < rows * cols; i++) if (data.mask[i] && !data.airway[i]) { lung++; if (data.hu[i] <= laaT) low++ }
+    return lung ? (100 * low) / lung : 0
+  }, [data, laaT, rows, cols])
+  useEffect(() => {
+    if (!data) return
+    const img = new ImageData(cols, rows)
+    for (let i = 0; i < rows * cols; i++) {
+      if (!data.mask[i]) continue
+      const o = i * 4
+      if (data.airway[i]) { img.data[o] = 230; img.data[o + 1] = 230; img.data[o + 2] = 235; img.data[o + 3] = 200; continue } // via aérea: branco, fora da conta
+      if (data.hu[i] > laaT) continue
+      img.data[o] = 255; img.data[o + 1] = 120; img.data[o + 2] = 60; img.data[o + 3] = 235
+    }
+    emph.current!.getContext('2d')!.putImageData(img, 0, 0)
+  }, [data, laaT, rows, cols])
+
   // Contorno do especialista (gabarito)
   useEffect(() => {
     const ctx = gt.current!.getContext('2d')!
@@ -118,7 +140,8 @@ export default function Viewer({ summary, data, sliceIndex, step, layers, cLevel
   const showGrad = step === 1
   const showLevel = step === 2
   const showMask = step >= 3 && layers.mask
-  const showGt = step >= 3 && layers.gt
+  const showGt = step === 3 && layers.gt
+  const showEmph = step === 4
 
   // Sonda: o pixel cujo cálculo aparece no card "Cálculo ao vivo"
   const pixelAt = (e: React.MouseEvent<HTMLDivElement>): Probe => {
@@ -142,7 +165,8 @@ export default function Viewer({ summary, data, sliceIndex, step, layers, cLevel
       <canvas ref={grad} width={cols} height={rows} style={{ opacity: showGrad ? 1 : 0 }} />
       <canvas ref={level} width={cols} height={rows}
         style={{ opacity: showLevel ? 1 : 0, filter: 'drop-shadow(0 0 3px rgba(51,140,237,0.9))' }} />
-      <canvas ref={mask} width={cols} height={rows} style={{ opacity: showMask ? 1 : 0 }} />
+      <canvas ref={mask} width={cols} height={rows} style={{ opacity: showMask ? (showEmph ? 0.45 : 1) : 0 }} />
+      <canvas ref={emph} width={cols} height={rows} style={{ opacity: showEmph ? 1 : 0 }} />
       <canvas ref={gt} width={cols} height={rows} style={{ opacity: showGt ? 1 : 0 }} />
       {showProbe && (
         <svg className="probe" viewBox={`0 0 ${cols} ${rows}`} preserveAspectRatio="none">
@@ -173,6 +197,9 @@ export default function Viewer({ summary, data, sliceIndex, step, layers, cLevel
           <span className="muted">‖∇f‖ em HU/mm · claro = borda</span>
         ) : step === 2 ? (
           <><b>{fmt(cLevel, 0)}</b> HU <span className="muted">· curva de nível γ<sub>c</sub></span></>
+        ) : step === 4 ? (
+          <><b>{fmt(emphPct, 1)}%</b>
+            <span className="muted"> desta fatia ≤ {laaT} HU</span></>
         ) : step === 0 ? (
           <span className="muted">Janela de pulmão · −1350 a 150 HU</span>
         ) : (

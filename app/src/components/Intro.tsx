@@ -3,6 +3,7 @@ import { STEPS } from '../lib/ui'
 import { FigAjuste, FigCurva, FigGradiente, FigVolume } from './IntroFigures'
 import RotatingWord from './RotatingWord'
 import Tex from './Tex'
+import { FigEnfisema } from './Emphysema'
 
 /** Rola até um elemento com animação (o link não muda o endereço, que é usado pelas rotas). */
 export function scrollToId(id: string) {
@@ -65,6 +66,11 @@ export default function Intro() {
       <Step k={3} figure={<FigVolume />}
         text={<>Área × espessura de cada fatia, somadas: uma <b>soma de Riemann</b>. Com fatias mais finas, ela tende à <b>integral</b>, que com o polinômio sai exata.</>}
         formula={String.raw`V = \int_{z_0}^{z_f} A(z)\,dz \approx \sum_i A(z_i)\,\Delta z`}
+      />
+
+      <Step k={4} figure={<FigEnfisema />}
+        text={<>Com o pulmão separado, dá para olhar <b>dentro</b> dele. No enfisema as paredes dos alvéolos se rompem e sobra ar, então a densidade cai para perto de −1000 HU. A fração do pulmão abaixo de −950 HU é a região limitada pela <b>superfície de nível</b> f = −950, e mede o enfisema.</>}
+        formula={String.raw`\%	ext{LAA} = rac{\iiint_P \mathbf{1}[f \le -950]\,dV}{\iiint_P dV}`}
       />
 
       <section className="outro">

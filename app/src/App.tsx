@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { CalcEnfisema, EmphysemaChart } from './components/Emphysema'
 import { CalcAjuste, CalcCurva, CalcGradiente, CalcVolume, NeighborGrid, type Probe } from './components/CalcCard'
 import ProfileChart from './components/ProfileChart'
 import Stack3D from './components/Stack3D'
@@ -57,6 +58,7 @@ export default function App({ active, focus }: AppProps) {
   const [sweep, setSweep] = useState<number | null>(null)
   const [probe, setProbe] = useState<Probe | null>(null)
   const [pinned, setPinned] = useState(false)
+  const [laaT, setLaaT] = useState(-950)
 
   // Primeira fatia de um exame: põe a sonda num ponto da borda, onde as contas ficam interessantes
   useEffect(() => {
@@ -309,6 +311,12 @@ export default function App({ active, focus }: AppProps) {
                     onWheel={(d) => goSlice(slice - d)} probe={probe} pinned={pinned} onProbe={onProbe} />
                   <div className="focus-hint">Passe o mouse na fatia para escolher um pixel · clique para fixar · roda do mouse troca de fatia</div>
                 </>
+              ) : focus === 'enfisema' ? (
+                <>
+                  <Viewer summary={summary} data={sliceData} sliceIndex={slice} step={4} layers={layers} cLevel={cLevel} laaT={laaT}
+                    onWheel={(d) => goSlice(slice - d)} probe={null} pinned={false} onProbe={() => {}} />
+                  <div className="focus-hint">Laranja = pulmão com densidade ≤ {laaT} HU · branco = traqueia e brônquios (fora da conta) · roda do mouse ou setas trocam de fatia</div>
+                </>
               ) : (
                 <>
                   <ProfileChart summary={summary} fit={fit.fit} sliceIndex={slice} onSlice={goSlice} showFit sweep={sweep} />
@@ -337,6 +345,18 @@ export default function App({ active, focus }: AppProps) {
                   </div>
                 </div>
               )}
+              {focus === 'enfisema' && summary && (
+                <div className="card">
+                  <div className="card-title"><h3>Densidades dentro do pulmão</h3><span className="aside">exame inteiro</span></div>
+                  <EmphysemaChart summary={summary} t={laaT} onT={setLaaT} />
+                  <div className="slider">
+                    <span>limiar T</span>
+                    <input type="range" min={-1000} max={-900} step={5} value={laaT} onChange={(e) => setLaaT(Number(e.target.value))} />
+                    <span className="val">{laaT} HU</span>
+                  </div>
+                  {laaT !== -950 && <button className="link" onClick={() => setLaaT(-950)}>voltar ao padrão clínico (−950 HU)</button>}
+                </div>
+              )}
               <div className="card calc-card">
                 <div className="card-title">
                   <h3>A conta</h3>
@@ -346,7 +366,7 @@ export default function App({ active, focus }: AppProps) {
                 </div>
                 <div className="panel" key={focus}>
                   {summary && fit ? (
-                    <FocusCalc focus={focus} summary={summary} fit={fit} data={sliceData} probe={probe} pinned={pinned} cLevel={cLevel} slice={slice} />
+                    <FocusCalc focus={focus} summary={summary} fit={fit} data={sliceData} probe={probe} pinned={pinned} cLevel={cLevel} slice={slice} laaT={laaT} />
                   ) : <p className="muted">Carregando…</p>}
                 </div>
               </div>
@@ -368,12 +388,14 @@ const FOCUS_TEXT: Record<StepKey, ReactNode> = {
   curva: <>Cada valor c desenha uma curva de nível f = c. A curva escolhida é a que passa onde o gradiente médio é maior: o máximo c*.</>,
   ajuste: <>Cada ponto é a área de uma fatia. A curva verde é o polinômio de menor erro com área zero nas pontas, achado com multiplicadores de Lagrange.</>,
   volume: <>A integral do polinômio dá o volume. A soma de Riemann das fatias (área × espessura) confere o resultado.</>,
+  enfisema: <>Com o pulmão separado, olhamos a densidade de dentro dele. No enfisema as paredes dos alvéolos se rompem e sobra ar: o tecido fica com densidade de ar quase puro. A fração do pulmão abaixo de −950 HU (%LAA-950) mede quanto.</>,
 }
 
-function FocusCalc({ focus, summary, fit, data, probe, pinned, cLevel, slice }: {
+function FocusCalc({ focus, summary, fit, data, probe, pinned, cLevel, slice, laaT }: {
   focus: StepKey; summary: ExamSummary; fit: { fit: Fit; volume: number }; data: SliceData | null
-  probe: Probe | null; pinned: boolean; cLevel: number; slice: number
+  probe: Probe | null; pinned: boolean; cLevel: number; slice: number; laaT: number
 }) {
+  if (focus === 'enfisema') return <CalcEnfisema summary={summary} t={laaT} />
   if (focus === 'ajuste') return <CalcAjuste summary={summary} fit={fit.fit} sliceIndex={slice} />
   if (focus === 'volume') return <CalcVolume summary={summary} fit={fit.fit} fitVolume={fit.volume} />
   if (!data || !probe) return <p className="muted">Carregando a fatia…</p>

@@ -213,7 +213,7 @@ a { color: inherit; text-decoration: none; }
 .deeper { margin-top: 44px; }
 .deeper h2 { font: 400 32px/1.1 var(--serif); margin: 0 0 6px; }
 .deeper > p { color: var(--text-secondary); margin: 0 0 18px; }
-.deeper-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.deeper-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
 .deeper-card {
   position: relative; display: flex; flex-direction: column; gap: 4px; padding: 18px 18px 20px;
   background: var(--surface-1); border: 1px solid var(--line); border-radius: 16px;
@@ -321,3 +321,17 @@ a { color: inherit; text-decoration: none; }
 }
 .loading-fig { background: linear-gradient(110deg, #000 30%, #15181c 50%, #000 70%) 0 0 / 300% 100%; animation: shimmer 1.4s linear infinite; }
 @keyframes shimmer { to { background-position: -150% 0; } }
+
+/* ── Enfisema ── */
+.vc-emph { display: flex; align-items: center; gap: 8px; color: inherit; padding-top: 8px; border-top: 1px dashed var(--line); transition: color 0.2s; }
+.vc-emph:hover { color: var(--text-primary); }
+.vc-emph b { margin-left: auto; font: 500 14px var(--mono); color: #ff7a3c; }
+.thirds { display: flex; flex-direction: column; gap: 8px; margin: 0 0 8px; }
+.thirds > div { display: grid; grid-template-columns: 64px 1fr 52px; align-items: center; gap: 10px; font-size: 12.5px; color: var(--text-secondary); }
+.thirds .bar { position: relative; height: 10px; border-radius: 5px; background: var(--surface-2); }
+.thirds .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; background: #ff7a3c; transition: width 0.35s var(--ease); }
+.thirds .bar em { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text-tertiary); }
+.thirds b { text-align: right; color: var(--text-primary); font-weight: 500; }
+.verdict { margin: 14px 0 10px; padding: 10px 12px; border-radius: 10px; font-size: 13px; color: var(--text-primary);
+  background: rgba(0, 168, 136, 0.1); border: 1px solid rgba(0, 168, 136, 0.35); }
+.verdict.warn { background: rgba(255, 122, 60, 0.1); border-color: rgba(255, 122, 60, 0.4); }
