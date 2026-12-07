@@ -1,7 +1,10 @@
 // Etapa 6 — O pulmão em 3D: as fatias viram uma função f(x, y, z) amostrada numa grade de voxels.
 //
-// O worker recorta a caixa do pulmão e monta uma textura 3D com quatro campos, já suavizados
-// para a superfície sair lisa quando a placa de vídeo interpola entre os voxels:
+// O worker recorta a caixa do pulmão e monta uma textura 3D com quatro campos. Cada campo é a
+// distância com sinal até a superfície (mm; positivo dentro): d(p) = ±min ‖p − q‖ sobre os pontos q
+// da borda. A superfície é o nível d = 0, e a placa de vídeo interpola d linearmente entre as fatias,
+// o que dá uma parede nítida e lisa mesmo com 3 mm entre uma fatia e outra. De quebra, |d| diz até
+// onde o raio pode andar sem atravessar nada.
 //   R = pulmão (máscara com os vasos preenchidos)      → a "película" translúcida
 //   G = vias aéreas grandes                            → traqueia e brônquios
 //   B = bolsões de enfisema (componentes de f ≤ −950)  → as bolhas laranja
@@ -57,6 +60,11 @@ const VESSEL_HU = -500
 const VESSEL_MIN_MM3 = 250
 
 const LUNG_WINDOW = [-1000, 400] as const
+
+/** Alcance da distância guardada na textura (mm): d ∈ [−SDR, SDR] vira um byte, 128 = superfície. */
+export const SDR = 12
+/** Byte da textura → distância com sinal (mm). */
+export const sdOf = (b: number) => ((b - 128) / 127) * SDR
 
 export function buildVolume3D(examId: string, vol: Volume, masks: Uint8Array[], airways: Uint8Array[]): Volume3D {
   const { rows, cols, dx, dy, dz } = vol
@@ -259,7 +267,10 @@ export function buildVolume3D(examId: string, vol: Volume, masks: Uint8Array[], 
   // Ponto mais fundo de cada bolsão: a distância até a parede (transformada de distância) é máxima.
   // O centróide pode cair fora de um bolsão torto; esse ponto está sempre dentro dele.
   {
-    const dist = chamfer(emph, nx, ny, nz, dx, dy, dz)
+    const inside = new Uint8Array(N)
+    for (let j = 0; j < N; j++) inside[j] = emph[j] > 0.5 ? 1 : 0
+    const dist = edt2(inside, 0, nx, ny, nz, dx, dy, dz)
+    for (let j = 0; j < N; j++) dist[j] = Math.sqrt(dist[j])
     const best = kept.map(() => ({ d: -1, c2: Infinity, j: -1 }))
     for (let j = 0; j < N; j++) {
       const r = label[j] ? rank[label[j]] : 0
@@ -280,12 +291,13 @@ export function buildVolume3D(examId: string, vol: Volume, masks: Uint8Array[], 
 
   // 4. Vasos: dentro do pulmão (longe da borda), f > −500 HU; só os pedaços grandes, que formam a árvore.
   //    Pontos soltos com f alto são ruído da imagem e virariam um chuvisco.
-  blur3(lung, nx, ny, nz, 1.3, 0.6)
+  const lungS = lung.slice()
+  blur3(lungS, nx, ny, nz, 1.3, 0.6)
   const densS = dens.slice()
   blur3(densS, nx, ny, nz, 0.8, 0.4)
   const vesT = (VESSEL_HU - LUNG_WINDOW[0]) / (LUNG_WINDOW[1] - LUNG_WINDOW[0])
   const vesC = new Uint8Array(N)
-  for (let j = 0; j < N; j++) vesC[j] = lung[j] > 0.85 && densS[j] > vesT ? 1 : 0
+  for (let j = 0; j < N; j++) vesC[j] = lungS[j] > 0.85 && densS[j] > vesT ? 1 : 0
   label.fill(0)
   const vessel = new Float32Array(N)
   const minVes = Math.ceil(VESSEL_MIN_MM3 / voxMm3)
@@ -307,20 +319,18 @@ export function buildVolume3D(examId: string, vol: Volume, masks: Uint8Array[], 
     if (qt >= minVes) for (let q = 0; q < qt; q++) vessel[q3[q]] = 1
   }
 
-  // 5. Suaviza (gaussiana separável) e empacota
-  blur3(air, nx, ny, nz, 1.0, 0.5)
-  blur3(emph, nx, ny, nz, 0.9, 0.45)
-  blur3(vessel, nx, ny, nz, 0.9, 0.45)
-  blur3(dens, nx, ny, nz, 0.6, 0)
+  // 5. Distância com sinal de cada campo, empacotada em bytes
   const tex = new Uint8Array(N * 4)
-  const density = new Uint8Array(N)
-  for (let j = 0; j < N; j++) {
-    tex[j * 4] = lung[j] * 255 + 0.5
-    tex[j * 4 + 1] = air[j] * 255 + 0.5
-    tex[j * 4 + 2] = emph[j] * 255 + 0.5
-    tex[j * 4 + 3] = vessel[j] * 255 + 0.5
-    density[j] = dens[j] * 255 + 0.5
+  const bin = new Uint8Array(N)
+  const fields = [lung, air, emph, vessel]
+  for (let c = 0; c < 4; c++) {
+    const f = fields[c]
+    for (let j = 0; j < N; j++) bin[j] = f[j] > 0.5 ? 1 : 0
+    const sd = signedDistance(bin, nx, ny, nz, dx, dy, dz)
+    for (let j = 0; j < N; j++) tex[j * 4 + c] = Math.max(0, Math.min(255, Math.round(128 + (sd[j] / SDR) * 127)))
   }
+  const density = new Uint8Array(N)
+  for (let j = 0; j < N; j++) density[j] = dens[j] * 255 + 0.5
 
   // centro do pulmão (para a câmera orbitar)
   let sx = 0, sy = 0, sz = 0, n = 0
@@ -346,29 +356,73 @@ export function buildVolume3D(examId: string, vol: Volume, masks: Uint8Array[], 
   }
 }
 
-/** Distância (mm) de cada voxel da máscara até o voxel de fora mais perto: chanfro 3×3×3 em duas passadas. */
-function chamfer(mask: Float32Array, nx: number, ny: number, nz: number, dx: number, dy: number, dz: number) {
-  const plane = nx * ny, N = plane * nz
+/**
+ * Distância euclidiana exata ao quadrado (mm²) de cada voxel até o voxel mais perto com mask = val.
+ * Algoritmo de Felzenszwalb: em cada eixo, d(q) = min_p [ f(p) + w²(q − p)² ] é o envelope inferior
+ * de parábolas, calculado em tempo linear. Feito em x, depois y, depois z, dá a distância em 3D.
+ */
+function edt2(mask: Uint8Array, val: number, nx: number, ny: number, nz: number, dx: number, dy: number, dz: number) {
+  const N = nx * ny * nz, plane = nx * ny
+  const INF = 1e20
   const d = new Float32Array(N)
-  for (let j = 0; j < N; j++) d[j] = mask[j] > 0.5 ? 1e9 : 0
-  // metade da vizinhança que vem "antes" na ordem x, y, z
-  const off: { x: number; y: number; z: number; w: number }[] = []
-  for (let c = -1; c <= 0; c++) for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++)
-    if (c < 0 || (c === 0 && (b < 0 || (b === 0 && a < 0)))) off.push({ x: a, y: b, z: c, w: Math.hypot(a * dx, b * dy, c * dz) })
-  const visit = (x: number, y: number, k: number, sgn: number) => {
-    const j = k * plane + y * nx + x
-    if (d[j] === 0) return
-    let m = d[j]
-    for (const o of off) {
-      const X = x + sgn * o.x, Y = y + sgn * o.y, K = k + sgn * o.z
-      const c = X < 0 || Y < 0 || K < 0 || X >= nx || Y >= ny || K >= nz ? o.w : d[K * plane + Y * nx + X] + o.w
-      if (c < m) m = c
+  for (let j = 0; j < N; j++) d[j] = mask[j] === val ? 0 : INF
+  const n = Math.max(nx, ny, nz)
+  const f = new Float64Array(n), out = new Float64Array(n), v = new Int32Array(n), z = new Float64Array(n + 1)
+  const line = (len: number, w: number) => {
+    let q0 = 0
+    while (q0 < len && f[q0] >= INF) q0++
+    if (q0 === len) return false
+    const w2 = w * w
+    let k = 0
+    v[0] = q0; z[0] = -Infinity; z[1] = Infinity
+    for (let q = q0 + 1; q < len; q++) {
+      if (f[q] >= INF) continue
+      let p = v[k]
+      let s = (f[q] + w2 * q * q - (f[p] + w2 * p * p)) / (2 * w2 * (q - p))
+      while (s <= z[k]) { k--; p = v[k]; s = (f[q] + w2 * q * q - (f[p] + w2 * p * p)) / (2 * w2 * (q - p)) }
+      k++; v[k] = q; z[k] = s; z[k + 1] = Infinity
     }
-    d[j] = m
+    k = 0
+    for (let q = 0; q < len; q++) {
+      while (z[k + 1] < q) k++
+      const p = v[k]
+      out[q] = w2 * (q - p) * (q - p) + f[p]
+    }
+    return true
   }
-  for (let k = 0; k < nz; k++) for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) visit(x, y, k, 1)
-  for (let k = nz - 1; k >= 0; k--) for (let y = ny - 1; y >= 0; y--) for (let x = nx - 1; x >= 0; x--) visit(x, y, k, -1)
+  // x
+  for (let r = 0; r < ny * nz; r++) {
+    const o = r * nx
+    for (let i = 0; i < nx; i++) f[i] = d[o + i]
+    if (line(nx, dx)) for (let i = 0; i < nx; i++) d[o + i] = out[i]
+  }
+  // y
+  for (let k = 0; k < nz; k++) for (let x = 0; x < nx; x++) {
+    const o = k * plane + x
+    for (let i = 0; i < ny; i++) f[i] = d[o + i * nx]
+    if (line(ny, dy)) for (let i = 0; i < ny; i++) d[o + i * nx] = out[i]
+  }
+  // z
+  for (let p = 0; p < plane; p++) {
+    for (let i = 0; i < nz; i++) f[i] = d[p + i * plane]
+    if (line(nz, dz)) for (let i = 0; i < nz; i++) d[p + i * plane] = out[i]
+  }
   return d
+}
+
+/**
+ * Distância com sinal (mm): + dentro da máscara, − fora. Dentro vale a distância até o voxel de fora
+ * mais perto e fora até o de dentro, então o zero cai no meio entre os dois. Uma gaussiana leve tira
+ * os degraus dos voxels sem mudar onde a superfície passa.
+ */
+function signedDistance(mask: Uint8Array, nx: number, ny: number, nz: number, dx: number, dy: number, dz: number) {
+  const N = nx * ny * nz
+  const din = edt2(mask, 0, nx, ny, nz, dx, dy, dz)
+  const dout = edt2(mask, 1, nx, ny, nz, dx, dy, dz)
+  const lim = SDR * 1.5
+  for (let j = 0; j < N; j++) din[j] = mask[j] ? Math.min(lim, Math.sqrt(din[j])) : -Math.min(lim, Math.sqrt(dout[j]))
+  blur3(din, nx, ny, nz, 0.7, 0.35)
+  return din
 }
 
 /** Gaussiana separável: σ em voxels no plano (x, y) e no eixo z. */

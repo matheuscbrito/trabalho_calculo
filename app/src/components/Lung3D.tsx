@@ -2,14 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { add, flightAt, makeFlight, mul, norm, sub, len, type Flight, type FlightState } from '../lib/flight'
 import { cameraBasis, LungRenderer, project, type Camera } from '../lib/render3d'
 import { fmt, VOO } from '../lib/ui'
-import type { Cluster, V3, Volume3D } from '../lib/volume3d'
+import { sdOf, type Cluster, type V3, type Volume3D } from '../lib/volume3d'
+import SlicePanel, { axisLen, type CutAxis } from './SlicePanel'
 
 type Mode = 'orbit' | 'free' | 'flight'
+type Lens = 'in' | 'out' | null // trecho do voo que entra num bolsão (a ótica abre) ou sai dele (fecha)
+const AXIS_N: Record<CutAxis, number> = { axial: 1, coronal: 2, sagital: 3 }
+const AXIS_DIM: Record<CutAxis, number> = { axial: 2, coronal: 1, sagital: 0 }
 
 const FOV = (50 * Math.PI) / 180
 const FOV_IN = (88 * Math.PI) / 180 // dentro do bolsão: grande-angular, como a ótica de um endoscópio
-const ET = 0.32 // nível dos bolsões no campo suavizado (o mesmo do shader)
-const VESSEL_T = 0.4 // nível do campo dos vasos (máscara suavizada)
 const TAGS = 12 // quantos bolsões ganham etiqueta na tela
 const TOUR = 8 // quantos o passeio visita
 const MAP_FOV = (38 * Math.PI) / 180
@@ -24,7 +26,7 @@ interface Hud {
   inside: number // bolsão em que a câmera está (0 = fora)
 }
 
-/** Valor do campo k (0 pulmão, 1 vias aéreas, 2 bolsões, 3 vasos) em p, interpolado como na placa de vídeo. */
+/** Distância com sinal (mm) do campo k (0 pulmão, 1 vias aéreas, 2 bolsões, 3 vasos) em p, interpolada como na placa de vídeo. */
 function fieldAt(d: Volume3D, p: V3, k: number) {
   const g = [p[0] / d.vox[0] - 0.5, p[1] / d.vox[1] - 0.5, p[2] / d.vox[2] - 0.5]
   const n = [d.nx, d.ny, d.nz]
@@ -37,7 +39,7 @@ function fieldAt(d: Volume3D, p: V3, k: number) {
     const w = (c & 1 ? f[0] : 1 - f[0]) * (c & 2 ? f[1] : 1 - f[1]) * (c & 4 ? f[2] : 1 - f[2])
     s += w * d.tex[((z * d.ny + y) * d.nx + x) * 4 + k]
   }
-  return s / 255
+  return sdOf(s)
 }
 
 /** Número do bolsão em p (procura num cubinho em volta, porque a parede suavizada passa um pouco da máscara). */
@@ -60,6 +62,20 @@ function rotate(v: V3, a: V3, th: number): V3 {
 }
 
 interface Orbit { target: V3; dist: number; az: number; el: number }
+
+/** Etiqueta com o corte ligado: só os bolsões que o plano atravessa (os outros estão escondidos atrás da face ou foram tirados). */
+function onCut(s: { cutAxis: number; cutPos: number }, cl: Cluster) {
+  if (!s.cutAxis) return true
+  const k = s.cutAxis === 1 ? 2 : s.cutAxis === 2 ? 1 : 0
+  return cl.box[0][k] <= s.cutPos && s.cutPos <= cl.box[1][k]
+}
+
+/** O ponto p está na parte que o corte tirou? (axial tira z > corte, coronal y < corte, sagital x < corte) */
+function cutAway(s: { cutAxis: number; cutPos: number }, p: V3, margin = 0) {
+  return s.cutAxis === 1 ? p[2] > s.cutPos + margin : s.cutAxis === 2 ? p[1] < s.cutPos - margin : s.cutAxis === 3 ? p[0] < s.cutPos - margin : false
+}
+/** Aproxima a de b com taxa k por segundo, do mesmo jeito em qualquer taxa de quadros: 1 − e^(−k·dt). */
+const damp = (a: number, b: number, k: number, dt: number) => a + (b - a) * (1 - Math.exp(-k * dt))
 const orbitPos = (o: Orbit): V3 => add(o.target, mul([Math.cos(o.el) * Math.cos(o.az), Math.cos(o.el) * Math.sin(o.az), Math.sin(o.el)], o.dist))
 
 /** O pulmão em 3D: girar por fora, voar por dentro e visitar cada bolsão de enfisema. */
@@ -78,19 +94,25 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
 
   const [hud, setHud] = useState<Hud>({ mode: 'orbit', fs: null, legs: 0, tour: false, paused: false, inside: 0 })
   const [sel, setSel] = useState(0)
-  const [show, setShow] = useState({ vessels: true, airways: true })
-  const [cut, setCut] = useState<number | null>(null) // altura do corte (mm) ou null
+  const [show, setShow] = useState({ vessels: true, airways: true, emph: true })
+  const [cut, setCut] = useState<{ axis: CutAxis; index: number } | null>(null) // plano de corte ou null
   const [full, setFull] = useState(false)
 
   // Estado que muda a cada quadro fica em ref (não re-renderiza o React 60 vezes por segundo)
   const S = useRef({
     mode: 'orbit' as Mode,
     orbit: { target: [0, 0, 0], dist: 600, az: -Math.PI / 2, el: 0.12 } as Orbit,
+    orbitT: { target: [0, 0, 0], dist: 600, az: -Math.PI / 2, el: 0.12 } as Orbit, // para onde a órbita vai (o mouse mexe aqui; a órbita segue suave)
     home: { target: [0, 0, 0], dist: 600, az: -Math.PI / 2, el: 0.12 } as Orbit,
     pos: [0, 0, 0] as V3,
     fwd: [0, 1, 0] as V3,
     yaw: 0,
     pitch: 0,
+    yawT: 0,
+    pitchT: 0,
+    vel: [0, 0, 0] as V3, // velocidade (mm/s) no modo livre, com inércia
+    push: 0, // avanço pendente da roda (mm), gasto aos poucos
+    pointerIn: false, // mouse sobre o 3D: não gira sozinho (as etiquetas não fogem do cursor)
     flight: null as Flight | null,
     ft: 0,
     fs: null as FlightState | null,
@@ -101,15 +123,20 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     lastInput: 0,
     sel: 0,
     hover: 0,
-    show: { vessels: true, airways: true },
-    cutZ: 1e9,
-    scale: Math.min(window.devicePixelRatio || 1, 1),
+    show: { vessels: true, airways: true, emph: true },
+    cutAxis: 0,
+    cutPos: 0, // mm, suavizado
+    cutTarget: 0,
+    scale: Math.min(window.devicePixelRatio || 1, 1.5),
+    still: 0, // desde quando nada se mexe (ms): parado, desenha em resolução cheia
+    sharp: false, // o quadro na tela já é o de resolução cheia
+    lastKey: '',
     inK: 0, // 0..1, suavizado: quanto a câmera está dentro de um bolsão
     inId: 0,
     inRange: 15,
     fov: FOV,
     lookAround: [] as boolean[], // paradas dentro de um bolsão: a câmera olha em volta
-    enters: [] as boolean[], // trechos que terminam dentro de um bolsão: a vinheta da ótica cresce no caminho
+    lensLegs: [] as Lens[], // trechos que entram num bolsão ou saem dele: a ótica abre ou fecha no fim/começo
     lens: 0, // 0..1: ótica do endoscópio (vinheta, grande-angular, distorção)
     aspect: 1.6, // largura/altura da imagem principal
     map: null as { key: string; img: HTMLCanvasElement; cam: Camera } | null, // mapa do bolsão já desenhado
@@ -135,6 +162,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     const s = S.current
     s.home = home
     s.orbit = { ...home }
+    s.orbitT = { ...home }
     s.mode = 'orbit'
     s.flight = null
     s.tour = false
@@ -146,15 +174,23 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
   }, [data])
 
   useEffect(() => { S.current.show = show }, [show])
-  useEffect(() => { S.current.cutZ = cut ?? 1e9 }, [cut])
+  useEffect(() => {
+    const s = S.current
+    if (!cut || !data) { s.cutAxis = 0; return }
+    const dim = AXIS_DIM[cut.axis]
+    const pos = (cut.index + 0.5) * data.vox[dim]
+    if (s.cutAxis !== AXIS_N[cut.axis]) s.cutPos = pos // eixo novo: o plano já começa no lugar
+    s.cutAxis = AXIS_N[cut.axis]
+    s.cutTarget = pos
+  }, [cut, data])
 
   // ── Voos ──
   const startFlight = useCallback((points: V3[], looks: V3[], stops: number[], after: 'free' | 'orbit', tour: boolean, dwells?: number[],
-    lookAround: boolean[] = [], { enters = [] as boolean[], speed }: { enters?: boolean[]; speed?: number } = {}) => {
+    lookAround: boolean[] = [], { lens = [] as Lens[], speed }: { lens?: Lens[]; speed?: number } = {}) => {
     const s = S.current
     s.flight = makeFlight(points, looks, stops, { dwells, speed })
     s.lookAround = lookAround
-    s.enters = enters
+    s.lensLegs = lens
     s.ft = 0
     s.mode = 'flight'
     s.after = after
@@ -180,14 +216,26 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     return add(cl.inner, mul(norm(dir), 40))
   }
 
+  // Ir até um bolsão: chega do lado de fora olhando para ele, para um instante e entra.
+  // Se a câmera está dentro de outro bolsão, primeiro sai dele pelo caminho de onde olha.
   const flyTo = useCallback((cl: Cluster) => {
     const s = S.current
     s.sel = cl.id
     setSel(cl.id)
-    if (s.inId === cl.id) return // já está dentro dele
-    startFlight([s.pos, cl.inner], [add(s.pos, mul(s.fwd, 80)), inLook(cl, s.pos)], [cl.id], 'free', false,
-      [0], [false], { enters: [true], speed: 220 })
-  }, [startFlight])
+    if (s.inId === cl.id && s.inK > 0.5) return // já está dentro dele
+    const points: V3[] = [s.pos], looks: V3[] = [add(s.pos, mul(s.fwd, 80))], stops: number[] = [], dwells: number[] = [], lens: Lens[] = []
+    const cur = s.inK > 0.5 ? data?.clusters.find((c) => c.id === s.inId) : undefined
+    let from = s.pos
+    if (cur) {
+      const out = add(cur.c, mul(norm(sub(cl.c, cur.c)), Math.max(22, Math.min(95, cur.r * 3.2 + 18))))
+      points.push(out); looks.push(cl.c); stops.push(cl.id); dwells.push(0.15); lens.push('out')
+      from = out
+    }
+    const vp = viewpoint(cl, from)
+    if (len(sub(vp, from)) > 8) { points.push(vp); looks.push(cl.c); stops.push(cl.id); dwells.push(0.35); lens.push(null) }
+    points.push(cl.inner); looks.push(inLook(cl, vp)); stops.push(cl.id); dwells.push(0); lens.push('in')
+    startFlight(points, looks, stops, 'free', false, dwells, [], { lens, speed: 160 })
+  }, [data, startFlight])
 
   // Sair do bolsão: a câmera recua pela direção de onde olha e para do lado de fora, olhando para ele
   const exitBulla = useCallback(() => {
@@ -196,14 +244,22 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     if (!cl) return
     const d = Math.max(22, Math.min(95, cl.r * 3.2 + 18))
     const vp = add(cl.c, mul(s.fwd, -d))
-    startFlight([s.pos, vp], [add(s.pos, mul(s.fwd, 80)), cl.c], [cl.id], 'free', false, [0])
+    startFlight([s.pos, vp], [add(s.pos, mul(s.fwd, 80)), cl.c], [cl.id], 'free', false, [0], [], { lens: ['out'], speed: 120 })
   }, [data, startFlight])
 
   const flyHome = useCallback(() => {
     const s = S.current
     s.sel = 0
     setSel(0)
-    startFlight([s.pos, orbitPos(s.home)], [add(s.pos, mul(s.fwd, 80)), s.home.target], [0], 'orbit', false)
+    s.orbit = { ...s.home }
+    startFlight([s.pos, orbitPos(s.home)], [add(s.pos, mul(s.fwd, 80)), s.home.target], [0], 'orbit', false, undefined, [], { lens: [s.inK > 0.5 ? 'out' : null] })
+  }, [startFlight])
+
+  // Voa até uma órbita (para mostrar a face do corte de frente)
+  const flyOrbit = useCallback((o: Orbit) => {
+    const s = S.current
+    s.orbit = { ...o }
+    startFlight([s.pos, orbitPos(o)], [add(s.pos, mul(s.fwd, 80)), o.target], [0], 'orbit', false, undefined, [], { lens: [s.inK > 0.5 ? 'out' : null], speed: 260 })
   }, [startFlight])
 
   const tour = useCallback(() => {
@@ -233,7 +289,8 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
       prev = cl.inner
     }
     points.push(orbitPos(s.home)); looks.push(s.home.target); stops.push(0); dwells.push(0); around.push(false)
-    startFlight(points, looks, stops, 'orbit', true, dwells, around, { enters: around })
+    const lens: Lens[] = around.map((a, i) => (a ? 'in' : i > 0 && around[i - 1] ? 'out' : null))
+    startFlight(points, looks, stops, 'orbit', true, dwells, around, { lens })
   }, [data, startFlight])
 
   const stopFlight = useCallback((to: 'free' | 'orbit' = 'free') => {
@@ -244,10 +301,13 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
       const d = sub(s.pos, s.orbit.target)
       const r = len(d) || 1
       s.orbit = { ...s.orbit, dist: r, az: Math.atan2(d[1], d[0]), el: Math.asin(Math.max(-1, Math.min(1, d[2] / r))) }
+      s.orbitT = { ...s.orbit }
       s.mode = 'orbit'
     } else {
-      s.yaw = Math.atan2(s.fwd[1], s.fwd[0])
-      s.pitch = Math.asin(Math.max(-1, Math.min(1, s.fwd[2])))
+      s.yaw = s.yawT = Math.atan2(s.fwd[1], s.fwd[0])
+      s.pitch = s.pitchT = Math.asin(Math.max(-1, Math.min(1, s.fwd[2])))
+      s.vel = [0, 0, 0]
+      s.push = 0
       s.mode = 'free'
     }
     s.lastInput = performance.now()
@@ -256,13 +316,32 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
 
   const setMode = (m: 'orbit' | 'free') => {
     const s = S.current
-    if (m === 'orbit') { if (s.mode !== 'orbit') flyHome() }
+    if (m === 'orbit') flyHome() // sempre volta para a vista de frente
     else if (s.mode === 'orbit') {
       // entra no pulmão: voa até o centro, olhando para a frente
       const c = s.home.target
       startFlight([s.pos, add(c, [0, -40, 10])], [add(s.pos, mul(s.fwd, 80)), add(c, [0, 60, 0])], [0], 'free', false)
     }
   }
+
+  // Corte: liga num plano que passa pelo bolsão escolhido (ou pelo meio) e leva a câmera para ver a face de frente
+  const viewCut = useCallback((axis: CutAxis) => {
+    const s = S.current
+    const o: Orbit = { ...s.home, target: [...s.home.target] as V3 }
+    if (axis === 'axial') { o.el = 0.95; o.dist = s.home.dist * 0.95 }
+    else if (axis === 'coronal') { o.az = -Math.PI / 2; o.el = 0.12 }
+    else { o.az = Math.PI; o.el = 0.12 }
+    flyOrbit(o)
+  }, [flyOrbit])
+  const openCut = useCallback((axis: CutAxis) => {
+    if (!data) return
+    const dim = AXIS_DIM[axis]
+    const cl = data.clusters.find((c) => c.id === S.current.sel)
+    const n = axisLen(data, axis)
+    const mid = cl ? cl.c[dim] / data.vox[dim] - 0.5 : data.lungCenter[dim] / data.vox[dim] - 0.5
+    setCut({ axis, index: Math.max(0, Math.min(n - 1, Math.round(mid))) })
+    viewCut(axis)
+  }, [data, viewCut])
 
   const togglePause = useCallback(() => {
     const s = S.current
@@ -291,10 +370,9 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
       const a = (0 - s.pos[k]) / d[k], b = (size[k] - s.pos[k]) / d[k]
       t0 = Math.max(t0, Math.min(a, b)); t1 = Math.min(t1, Math.max(a, b))
     }
-    const cutZ = s.cutZ
     for (let t = Math.max(t0, 2); t < t1; t += 0.6) {
       const p = add(s.pos, mul(d, t))
-      if (p[2] > cutZ) continue
+      if (cutAway(s, p)) continue
       const i = Math.floor(p[0] / vox[0]), j = Math.floor(p[1] / vox[1]), k = Math.floor(p[2] / vox[2])
       if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) continue
       const id = ids[(k * ny + j) * nx + i]
@@ -331,11 +409,11 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
       drag.moved += Math.abs(dx) + Math.abs(dy)
       s.lastInput = performance.now()
       if (s.mode === 'orbit') {
-        s.orbit.az -= dx * 0.006
-        s.orbit.el = Math.max(-1.45, Math.min(1.45, s.orbit.el + dy * 0.006))
+        s.orbitT.az -= dx * 0.006
+        s.orbitT.el = Math.max(-1.45, Math.min(1.45, s.orbitT.el + dy * 0.006))
       } else if (s.mode === 'free') {
-        s.yaw -= dx * 0.004
-        s.pitch = Math.max(-1.5, Math.min(1.5, s.pitch - dy * 0.004))
+        s.yawT -= dx * 0.004
+        s.pitchT = Math.max(-1.5, Math.min(1.5, s.pitchT - dy * 0.004))
       }
     }
     const up = (e: PointerEvent) => {
@@ -349,8 +427,8 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     const wheel = (e: WheelEvent) => {
       e.preventDefault()
       s.lastInput = performance.now()
-      if (s.mode === 'orbit') s.orbit.dist = Math.max(30, Math.min(s.home.dist * 2.2, s.orbit.dist * Math.exp(e.deltaY * 0.0012)))
-      else if (s.mode === 'free') s.pos = add(s.pos, mul(s.fwd, -e.deltaY * (s.inK > 0.5 ? 0.03 : 0.12)))
+      if (s.mode === 'orbit') s.orbitT.dist = Math.max(30, Math.min(s.home.dist * 2.2, s.orbitT.dist * Math.exp(e.deltaY * 0.0012)))
+      else if (s.mode === 'free') s.push = Math.max(-80, Math.min(80, s.push - e.deltaY * (s.inK > 0.5 ? 0.03 : 0.12)))
     }
     const MOVE = new Set(['w', 'a', 's', 'd', 'q', 'e', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'])
     const kd = (e: KeyboardEvent) => {
@@ -373,6 +451,11 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     }
     const ku = (e: KeyboardEvent) => { s.keys.delete(e.key.toLowerCase()) }
     const blur = () => s.keys.clear()
+    const root = rootRef.current!
+    const enter = () => { s.pointerIn = true; s.lastInput = performance.now() }
+    const leave = () => { s.pointerIn = false; s.hover = 0; s.lastInput = performance.now() }
+    root.addEventListener('pointerenter', enter)
+    root.addEventListener('pointerleave', leave)
 
     cv.addEventListener('pointerdown', down)
     cv.addEventListener('pointermove', move)
@@ -389,6 +472,8 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
       window.removeEventListener('keydown', kd)
       window.removeEventListener('keyup', ku)
       window.removeEventListener('blur', blur)
+      root.removeEventListener('pointerenter', enter)
+      root.removeEventListener('pointerleave', leave)
       cancelAnimationFrame(hoverRaf)
     }
   }, [data, pick, flyTo, stopFlight, togglePause])
@@ -404,12 +489,13 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     let lastHud = 0
     let frames = 0
 
-    const fit = () => {
-      const w = Math.max(1, Math.round(root.clientWidth * s.scale))
-      const h = Math.max(1, Math.round(root.clientHeight * s.scale))
-      if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h }
+    const maxScale = () => Math.min(window.devicePixelRatio || 1, 2)
+    const fit = (k = s.sharp ? maxScale() : s.scale) => {
+      const w = Math.max(1, Math.round(root.clientWidth * k))
+      const h = Math.max(1, Math.round(root.clientHeight * k))
+      if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; s.lastKey = '' }
     }
-    const ro = new ResizeObserver(fit)
+    const ro = new ResizeObserver(() => fit())
     ro.observe(root)
     fit()
 
@@ -437,31 +523,42 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
         const target = s.flight.stops[fs.leg]
         if (target && target !== s.sel) { s.sel = target; setSel(target) }
         if (fs.done) {
-          const after = s.after
+          const after = s.after, wasTour = s.tour
           stopFlight(after)
-          if (after === 'orbit') { s.orbit = { ...s.home }; s.sel = 0; setSel(0) }
+          if (after === 'orbit' && wasTour) { s.sel = 0; setSel(0) }
         }
       } else if (s.mode === 'orbit') {
-        if (now - s.lastInput > 4000) s.orbit.az += dt * 0.12 // gira sozinho quando ninguém mexe
-        s.pos = orbitPos(s.orbit)
-        s.fwd = norm(sub(s.orbit.target, s.pos))
+        // gira sozinho quando ninguém mexe e o mouse está fora do 3D
+        if (!s.pointerIn && now - s.lastInput > 4000) { s.orbitT.az += dt * 0.1; s.orbit.az += dt * 0.1 }
+        const o = s.orbit, T = s.orbitT
+        o.az = damp(o.az, T.az, 10, dt)
+        o.el = damp(o.el, T.el, 10, dt)
+        o.dist = damp(o.dist, T.dist, 8, dt)
+        s.pos = orbitPos(o)
+        s.fwd = norm(sub(o.target, s.pos))
       } else {
+        s.yaw = damp(s.yaw, s.yawT, 14, dt)
+        s.pitch = damp(s.pitch, s.pitchT, 14, dt)
         s.fwd = [Math.cos(s.pitch) * Math.cos(s.yaw), Math.cos(s.pitch) * Math.sin(s.yaw), Math.sin(s.pitch)]
         const k = s.keys
         const f = (k.has('w') || k.has('arrowup') ? 1 : 0) - (k.has('s') || k.has('arrowdown') ? 1 : 0)
         const r = (k.has('d') || k.has('arrowright') ? 1 : 0) - (k.has('a') || k.has('arrowleft') ? 1 : 0)
         const z = (k.has('e') ? 1 : 0) - (k.has('q') ? 1 : 0)
-        if (f || r || z) {
-          const { r: right } = cameraBasis(s.fwd)
-          const v = (k.has('shift') ? 3 : 1) * (s.inK > 0.5 ? 12 : 45) * dt // dentro do bolsão, devagar
-          s.pos = add(s.pos, add(add(mul(s.fwd, f * v), mul(right, r * v)), [0, 0, z * v]))
-          s.lastInput = now
-        }
+        const { r: right } = cameraBasis(s.fwd)
+        const v = (k.has('shift') ? 3 : 1) * (s.inK > 0.5 ? 12 : 45) // dentro do bolsão, devagar
+        const want = add(add(mul(s.fwd, f * v), mul(right, r * v)), [0, 0, z * v])
+        // inércia: a velocidade chega na desejada em ~0,15 s, e a câmera não dá tranco ao começar ou parar
+        s.vel = [damp(s.vel[0], want[0], 9, dt), damp(s.vel[1], want[1], 9, dt), damp(s.vel[2], want[2], 9, dt)]
+        const m = s.push * (1 - Math.exp(-10 * dt))
+        s.push -= m
+        s.pos = add(s.pos, add(mul(s.vel, dt), mul(s.fwd, m)))
+        if (f || r || z || Math.abs(m) > 0.01) s.lastInput = now
       }
+      s.cutPos = damp(s.cutPos, s.cutTarget, 12, dt)
 
       // Dentro de um bolsão? O campo dos bolsões na posição da câmera passa do nível da parede.
       const e = fieldAt(data, s.pos, 2)
-      const inTarget = Math.max(0, Math.min(1, (e - ET) / 0.08))
+      const inTarget = Math.max(0, Math.min(1, e / 1.2))
       s.inK += (inTarget - s.inK) * Math.min(1, dt * 4) // a textura troca em ~0,4 s depois de atravessar a parede
       if (s.inK < 0.002) s.inK = 0
       const id = inTarget > 0 ? idNear(data, s.pos) : 0
@@ -471,39 +568,57 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
         s.inRange = cl ? Math.max(6, Math.min(28, cl.r * 0.9)) : 12
         if (s.sel !== id) { s.sel = id; setSel(id) }
       } else if (!inTarget && s.inK < 0.5) s.inId = 0
-      // ótica: no voo de entrada ela vai fechando com o caminho percorrido; fora do voo segue a posição
-      let lensFlight = 0
-      if (s.mode === 'flight' && s.fs && s.enters[s.fs.leg]) {
-        const x = s.fs.L > 0 ? s.fs.s / s.fs.L : 1
-        lensFlight = x * x * (3 - 2 * x) // suave no começo e no fim
-      }
-      s.lens = Math.max(s.inK, lensFlight)
+      // ótica: abre só no fim do trecho de entrada (o ângulo não muda enquanto a câmera ainda anda longe)
+      // e fecha no começo do trecho de saída; fora do voo segue a posição
+      const sm = (x: number) => { const c = Math.max(0, Math.min(1, x)); return c * c * (3 - 2 * c) }
+      const lensLeg = s.mode === 'flight' && s.fs ? s.lensLegs[s.fs.leg] : null
+      const x = s.fs && s.fs.L > 0 ? s.fs.s / s.fs.L : 1
+      if (lensLeg === 'in') s.lens = Math.max(s.inK, sm((x - 0.55) / 0.45))
+      else if (lensLeg === 'out') s.lens = 1 - sm(x / 0.5)
+      else s.lens = damp(s.lens, s.inK, 6, dt)
       s.fov = FOV + (FOV_IN - FOV) * s.lens
 
       const cam: Camera = { pos: s.pos, fwd: s.fwd, fovY: s.fov }
       const opts = {
-        sel: s.sel, hover: s.hover, time: now / 1000, near: s.inK > 0 ? 0.4 : s.mode === 'orbit' ? 1 : 2.5, step: s.scale < 0.6 ? 1 : 0.7, cutZ: s.cutZ,
-        vesselT: VESSEL_T, showVessels: s.show.vessels, showAirways: s.show.airways, showEmph: true,
+        sel: s.sel, hover: s.hover, time: now / 1000, near: s.inK > 0 ? 0.4 : s.mode === 'orbit' ? 1 : 2.5, step: 0.6,
+        cutAxis: s.cutAxis, cutPos: s.cutPos,
+        showVessels: s.show.vessels, showAirways: s.show.airways, showEmph: s.show.emph,
         inside: s.inK, lens: s.lens, insideRange: s.inRange,
       }
-      if (measure && renderer.current) {
-        const ms = renderer.current.timeDraw(cam, opts)
-        const max = Math.min(window.devicePixelRatio || 1, 2)
-        const next = ms > 14 ? Math.max(0.4, s.scale * 0.85) : ms < 6 ? Math.min(max, s.scale * 1.1) : s.scale
-        if (Math.abs(next - s.scale) > 0.01) { s.scale = next; fit() }
-      } else renderer.current?.draw(cam, opts)
+      // Parado: um quadro em resolução cheia, e nada mais até algo mudar. Em movimento: resolução
+      // automática, medindo quanto a placa de vídeo leva de verdade a cada 30 quadros.
+      const key = [cam.pos, cam.fwd].flat().map((v) => v.toFixed(3)).join() +
+        `|${cam.fovY.toFixed(4)}|${s.sel}|${s.hover}|${s.cutAxis}|${s.cutPos.toFixed(2)}|${s.inK.toFixed(3)}|${s.lens.toFixed(3)}|${s.show.vessels}${s.show.airways}${s.show.emph}`
+      if (key !== s.lastKey) {
+        if (!s.sharp || s.lastKey === '') s.still = now
+        else { s.sharp = false; fit(); s.still = now }
+      }
+      const idle = now - s.still > 220 && s.mode !== 'flight'
+      if (renderer.current) {
+        if (idle && !s.sharp) { s.sharp = true; fit(); renderer.current.draw(cam, opts); s.lastKey = key }
+        else if (idle && key === s.lastKey) { /* o quadro nítido já está na tela */ }
+        else if (measure && !s.sharp) {
+          const ms = renderer.current.timeDraw(cam, opts)
+          const next = ms > 15 ? Math.max(0.45, s.scale * 0.85) : ms < 7 ? Math.min(maxScale(), s.scale * 1.08) : s.scale
+          if (Math.abs(next - s.scale) > 0.01) { s.scale = next; fit() }
+        } else renderer.current.draw(cam, opts)
+      }
+      if (key !== s.lastKey) s.lastKey = key
 
       // etiquetas dos bolsões acompanham a projeção do centróide
       const W = root.clientWidth, H = root.clientHeight
       data.clusters.slice(0, TAGS).forEach((cl, i) => {
         const el = tagRefs.current[i]
         if (!el) return
-        const p = project(cl.c, cam, W, H)
-        const visible = p && p.z > cl.r * 1.5 && p.x > -20 && p.x < W + 20 && p.y > -20 && p.y < H + 20 && cl.c[2] <= s.cutZ
+        // com o corte, a etiqueta fica no plano (sobre a face), na direção do centróide
+        const at: V3 = [...cl.c]
+        if (s.cutAxis) at[s.cutAxis === 1 ? 2 : s.cutAxis === 2 ? 1 : 0] = s.cutPos
+        const p = project(at, cam, W, H)
+        const visible = p && (s.cutAxis ? p.z > 2 : p.z > cl.r * 1.5) && p.x > -20 && p.x < W + 20 && p.y > -20 && p.y < H + 20 && onCut(s, cl) && s.show.emph
         if (!visible || s.inK > 0.2) { el.style.opacity = '0'; el.style.pointerEvents = 'none'; return }
         el.style.opacity = s.mode === 'flight' && cl.id !== s.sel ? '0.35' : '1'
         el.style.pointerEvents = 'auto'
-        el.style.transform = `translate(${p.x}px, ${p.y}px)`
+        el.style.transform = `translate(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px)`
       })
 
       s.aspect = cv.width / Math.max(1, cv.height)
@@ -531,7 +646,6 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
 
   const selected = data?.clusters.find((c) => c.id === sel) ?? null
   const laa = data ? (100 * data.lowCm3) / data.lungCm3 : 0
-  const zSize = data ? data.nz * data.vox[2] : 1
   // fatia do exame que passa pelo centróide do bolsão escolhido (base 0)
   const centerSlice = selected && data ? data.k0 + Math.max(0, Math.round(selected.c[2] / data.vox[2] - 0.5)) : 0
 
@@ -574,6 +688,14 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
         </div>
       )}
 
+      {data && cut && (
+        <SlicePanel data={data} axis={cut.axis} index={cut.index} sel={sel} showEmph={show.emph} showVessels={show.vessels}
+          onAxis={(a) => openCut(a)}
+          onIndex={(i) => setCut((c) => (c ? { ...c, index: i } : c))}
+          onPickCluster={(id) => { const cl = data.clusters.find((c) => c.id === id); if (cl) { S.current.sel = id; setSel(id) } }}
+          onClose={() => setCut(null)} />
+      )}
+
       {data && (
         <div className="voo-bar">
           {hud.mode === 'flight' ? (
@@ -591,21 +713,18 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
             <button className={hud.mode === 'orbit' ? 'on' : ''} onClick={() => setMode('orbit')}>Por fora</button>
             <button className={hud.mode === 'free' ? 'on' : ''} onClick={() => setMode('free')}>Por dentro</button>
           </div>
+          <button className={`vbtn toggle${show.emph ? ' on' : ''}`} onClick={() => setShow((v) => ({ ...v, emph: !v.emph }))}>
+            <span className="sw" style={{ background: '#ff7a3c' }} />Bolsões
+          </button>
           <button className={`vbtn toggle${show.vessels ? ' on' : ''}`} onClick={() => setShow((v) => ({ ...v, vessels: !v.vessels }))}>
             <span className="sw" style={{ background: '#cc5463' }} />Vasos
           </button>
           <button className={`vbtn toggle${show.airways ? ' on' : ''}`} onClick={() => setShow((v) => ({ ...v, airways: !v.airways }))}>
             <span className="sw" style={{ background: '#e6dfcf' }} />Brônquios
           </button>
-          <button className={`vbtn toggle${cut !== null ? ' on' : ''}`} onClick={() => setCut((c) => (c === null ? zSize * 0.55 : null))}>
-            <span className="sw" style={{ background: '#9aa1aa' }} />Corte
+          <button className={`vbtn toggle${cut !== null ? ' on' : ''}`} onClick={() => (cut ? setCut(null) : openCut('axial'))}>
+            <span className="sw" style={{ background: '#9aa1aa' }} />Cortes
           </button>
-          {cut !== null && (
-            <label className="cut">
-              <input type="range" min={0} max={zSize} step={data.vox[2]} value={cut} onChange={(e) => setCut(Number(e.target.value))} />
-              <span className="mono">fatia {data.k0 + Math.round(cut / data.vox[2] - 0.5) + 1}</span>
-            </label>
-          )}
           <button className="vbtn icon" onClick={toggleFull} title="Tela cheia">{full ? '⤡' : '⤢'}</button>
         </div>
       )}

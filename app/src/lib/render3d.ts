@@ -1,9 +1,10 @@
 // Renderização do pulmão por ray marching (WebGL2).
 //
-// Para cada pixel sai um raio r(t) = o + t·d da câmera. Andamos por ele em passos pequenos lendo
-// a textura 3D. Quando um campo cruza o seu nível (por exemplo f = −950 nos bolsões), achamos o
-// ponto exato por bisseção e iluminamos a superfície usando a normal n = −∇F / ‖∇F‖: o mesmo
-// gradiente da etapa 1, agora em três variáveis.
+// Para cada pixel sai um raio r(t) = o + t·d da câmera. Andamos por ele lendo a textura 3D, que
+// guarda em cada ponto a distância com sinal d até cada superfície. Como nenhuma superfície está mais
+// perto que |d|, o passo pode ser do tamanho de |d| (onde não há nada, o raio corre). Quando d troca de
+// sinal entre dois passos, o ponto exato sai por interpolação linear, e a superfície é iluminada com a
+// normal n = −∇d / ‖∇d‖: o mesmo gradiente da etapa 1, agora em três variáveis.
 //
 // O visual imita o que o médico vê numa broncoscopia: fundo preto, uma lanterna presa à câmera que
 // enfraquece com 1/r², brilho de tecido úmido (GGX + Fresnel) e relevo tirado da própria densidade da
@@ -27,8 +28,10 @@ export interface DrawOptions {
   time: number // s
   near: number // mm
   step: number // mm por passo
-  cutZ: number // corte horizontal (mm); ≥ altura da caixa = sem corte
-  vesselT: number // limiar dos vasos no canal de densidade (0..1)
+  cutZ?: number // (antigo) corte horizontal em mm; use cutAxis/cutPos
+  cutAxis?: number // 0 sem corte · 1 axial (tira z > cutPos) · 2 coronal (tira y < cutPos) · 3 sagital (tira x < cutPos)
+  cutPos?: number // mm
+  vesselT?: number // (antigo, sem efeito)
   showVessels: boolean
   showAirways: boolean
   showEmph: boolean
@@ -58,7 +61,8 @@ uniform sampler3D uDen;
 uniform vec3 uSize, uVox;
 uniform vec3 uCam, uF, uR, uU;
 uniform vec2 uTan;
-uniform float uSel, uHover, uTime, uNear, uStep, uCutZ, uVesT;
+uniform float uSel, uHover, uTime, uNear, uStep, uCutAxis, uCutPos;
+uniform vec2 uRes;
 uniform float uShowVes, uShowAir, uShowEmph;
 uniform float uInside, uInRange, uLens;
 uniform float uOnly;
@@ -66,9 +70,7 @@ uniform vec3 uBox0, uBox1;
 in vec2 vUv;
 out vec4 outColor;
 
-const float ET = 0.32; // nível dos bolsões (campo B suavizado)
-const float AT = 0.5;  // nível das vias aéreas
-const float RT = 0.5;  // nível da película do pulmão
+const float SDR = 12.0; // alcance da distância guardada (mm): o byte 128 é a superfície
 const float PI = 3.14159265;
 const vec3 EMPH = vec3(1.0, 0.48, 0.24);       // laranja do bolsão em foco
 const vec3 WALL = vec3(0.74, 0.55, 0.52);      // parede do bolsão: tecido rosado-acinzentado
@@ -77,15 +79,16 @@ const vec3 MUCOSA = vec3(0.84, 0.58, 0.55);    // brônquios: mucosa clara
 const vec3 PLEURA = vec3(0.80, 0.50, 0.46);    // parede do bolsão vista por dentro: rosa-salmão
 const vec3 CAPIL = vec3(0.50, 0.06, 0.08);     // capilares
 
-vec4 S(vec3 p) { return texture(uVol, p / uSize); }
+// distância com sinal (mm, + dentro) de cada campo: r pulmão, g vias aéreas, b bolsões, a vasos
+vec4 S(vec3 p) { return (texture(uVol, p / uSize) * 255.0 - 128.0) * (SDR / 127.0); }
 float den(vec3 p) { return texture(uDen, p / uSize).r; }
 float fld(vec3 p, int k) {
   vec4 s = S(p);
   return k == 0 ? s.b : k == 1 ? s.a : k == 2 ? s.g : s.r;
 }
-// gradiente por diferenças centrais: ∂F/∂x ≈ (F(x+h) − F(x−h)) / 2h, idem em y e z
+// gradiente por diferenças centrais: ∂d/∂x ≈ (d(x+h) − d(x−h)) / 2h, idem em y e z
 vec3 grad(vec3 p, int k) {
-  vec3 h = uVox * 0.8;
+  vec3 h = uVox * vec3(0.75, 0.75, 0.45);
   return vec3(
     fld(p + vec3(h.x, 0, 0), k) - fld(p - vec3(h.x, 0, 0), k),
     fld(p + vec3(0, h.y, 0), k) - fld(p - vec3(0, h.y, 0), k),
@@ -94,15 +97,15 @@ vec3 grad(vec3 p, int k) {
 // o mesmo gradiente na densidade da tomografia (f em HU, normalizada): o relevo vem do exame
 // (em z as fatias são grossas e a interpolação entre elas faz degraus: essa derivada pesa menos)
 vec3 gradDen(vec3 p) {
-  vec3 h = uVox * vec3(1.1, 1.1, 0.75);
+  vec3 h = uVox * vec3(1.4, 1.4, 0.75);
   return vec3(
     den(p + vec3(h.x, 0, 0)) - den(p - vec3(h.x, 0, 0)),
     den(p + vec3(0, h.y, 0)) - den(p - vec3(0, h.y, 0)),
     0.3 * (den(p + vec3(0, 0, h.z)) - den(p - vec3(0, 0, h.z)))) / (2.0 * h);
 }
-bool box(vec3 ro, vec3 rd, vec3 bmax, out float t0, out float t1) {
+bool box(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax, out float t0, out float t1) {
   vec3 inv = 1.0 / rd;
-  vec3 a = (vec3(0.0) - ro) * inv, b = (bmax - ro) * inv;
+  vec3 a = (bmin - ro) * inv, b = (bmax - ro) * inv;
   vec3 lo = min(a, b), hi = max(a, b);
   t0 = max(max(lo.x, lo.y), lo.z);
   t1 = min(min(hi.x, hi.y), hi.z);
@@ -150,8 +153,8 @@ float ggx(vec3 n, vec3 L, vec3 V, float rough, float f0) {
 // Alcance da lanterna: perto quando a câmera está dentro do pulmão, longe quando orbita por fora.
 float lightRange() {
   vec3 c = clamp(uCam, vec3(0.0), uSize);
-  float inside = length(c - uCam) < 0.5 ? S(uCam).r : 0.0;
-  return mix(length(uCam - 0.5 * uSize) * 4.0, 60.0, smoothstep(0.3, 0.7, inside));
+  float inside = length(c - uCam) < 0.5 ? smoothstep(-2.0, 3.0, S(uCam).r) : 0.0;
+  return mix(length(uCam - 0.5 * uSize) * 4.0, 60.0, inside);
 }
 
 // Luz de tecido úmido. A lanterna sai da câmera (como num broncoscópio) e cai com 1/r²;
@@ -184,7 +187,7 @@ float occlusion(vec3 p, vec3 n) {
     float h = float(i * i) * 1.6;
     vec4 s = S(p + n * h);
     float m = max(max(s.g, s.a), s.b);
-    o += smoothstep(0.25, 0.75, m) * (1.0 / float(i));
+    o += smoothstep(-1.0, 1.0, m) * (1.0 / float(i));
   }
   return clamp(1.0 - 0.42 * o, 0.25, 1.0);
 }
@@ -199,7 +202,7 @@ float shadowTo(vec3 p, vec3 lp) {
   for (int i = 0; i < 14; i++) {
     if (t > L - 0.8) break;
     vec3 q = p + dv * t;
-    sh = min(sh, smoothstep(ET - 0.16, ET + 0.02, S(q).b));
+    sh = min(sh, smoothstep(-1.5, 0.2, S(q).b));
     sh -= smoothstep(0.075, 0.13, den(q)) * 0.07;
     t += h;
   }
@@ -208,7 +211,7 @@ float shadowTo(vec3 p, vec3 lp) {
 // oclusão dentro do bolsão: nas reentrâncias, andando pela normal logo se volta para dentro da parede
 float cavityAO(vec3 p, vec3 n) {
   float o = 0.0;
-  for (int i = 1; i <= 3; i++) o += (1.0 - smoothstep(ET, ET + 0.3, S(p + n * float(i) * 1.5).b)) / float(i);
+  for (int i = 1; i <= 3; i++) o += (1.0 - smoothstep(0.0, 3.0, S(p + n * float(i) * 1.5).b)) / float(i);
   return clamp(1.0 - 0.45 * o, 0.3, 1.0);
 }
 // A parede do bolsão vista por dentro, como numa endoscopia.
@@ -267,12 +270,14 @@ vec3 miniMap(vec3 ro, vec3 rd) {
   float a = 0.0;
   float lr = length(uCam - 0.5 * (b0 + b1)) * 4.0;
   for (int i = 0; i < 1600; i++) {
-    t += st;
+    float sk = max(st, abs(pE) * 0.85);
+    t += sk;
     if (t > t1 || a > 0.97) break;
     vec3 p = ro + rd * t;
     float e = S(p).b;
-    if ((e - ET) * (pE - ET) < 0.0) {
+    if (e * pE < 0.0) {
       bool entering = e > pE;
+      p = ro + rd * (t - sk * e / (e - pE));
       uint id = idAt(p + (entering ? rd : -rd) * uVox.x * 1.5);
       if (id == 0u) id = idAt(p + (entering ? rd : -rd) * uVox.x * 3.0);
       if (abs(float(id) - uOnly) < 0.5) {
@@ -290,6 +295,30 @@ vec3 miniMap(vec3 ro, vec3 rd) {
 }
 
 
+// O corte: no plano aparece a fatia da tomografia (no corte axial, exatamente a fatia do exame, sem
+// misturar com a vizinha), com o contorno do pulmão e dos bolsões desenhados por cima. A largura da
+// linha é de ~1 pixel na tela: px = mm por pixel na distância t.
+vec3 cutFace(vec3 p, float t, int ax) {
+  vec3 q = p;
+  if (ax == 1) q.z = (floor(uCutPos / uVox.z) + 0.5) * uVox.z;
+  float d = den(q);
+  vec3 c = vec3(pow(d, 1.15)) * vec3(0.95, 0.98, 1.02) + 0.012;
+  vec4 s = S(q);
+  float px = max(0.15, t * 2.0 * uTan.y / uRes.y);
+  float inL = smoothstep(-px, px, s.r);
+  c = mix(c, c * vec3(0.82, 0.94, 1.18) + vec3(0.0, 0.012, 0.035), inL * 0.7);
+  c = mix(c, vec3(0.36, 0.64, 1.0), (1.0 - smoothstep(0.5 * px, 1.6 * px, abs(s.r))) * 0.75);
+  if (uShowVes > 0.5) c = mix(c, vec3(0.86, 0.32, 0.36) * (0.5 + 0.7 * d), smoothstep(-px, px, s.a) * 0.35 * inL);
+  if (uShowEmph > 0.5) {
+    uint id = idAt(q);
+    bool sel = uSel > 0.5 && abs(float(id) - uSel) < 0.5;
+    float inE = smoothstep(-px, px, s.b);
+    c = mix(c, EMPH * (sel ? 1.0 : 0.85), inE * (sel ? 0.6 : 0.42));
+    c = mix(c, sel ? vec3(1.0, 0.85, 0.6) : vec3(1.0, 0.6, 0.32), 1.0 - smoothstep(0.6 * px, 1.8 * px, abs(s.b)));
+  }
+  return c;
+}
+
 void main() {
   // lente de endoscópio: grande-angular com distorção em barril (cresce com o quadrado do raio)
   vec2 asp = vec2(uTan.x / uTan.y, 1.0);
@@ -300,33 +329,43 @@ void main() {
   vec3 ro = uCam;
   vec3 col = vec3(0.0);
   float a = 0.0;
-  vec3 bmax = vec3(uSize.xy, min(uSize.z, uCutZ));
+  int ax = int(uCutAxis + 0.5);
+  vec3 bmin = vec3(0.0), bmax = uSize;
+  if (ax == 1) bmax.z = min(bmax.z, uCutPos);
+  if (ax == 2) bmin.y = max(bmin.y, uCutPos);
+  if (ax == 3) bmin.x = max(bmin.x, uCutPos);
   float t0, t1;
-  if (!box(ro, rd, bmax, t0, t1)) { outColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
+  float rr = length(vUv * asp);
+  if (!box(ro, rd, bmin, bmax, t0, t1)) { outColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
   float lr = lightRange();
 
   float t = max(t0, uNear);
-  // Corte horizontal: no plano z = corte aparece a fatia da tomografia
-  if (uCutZ < uSize.z && t0 > uNear && abs(ro.z + rd.z * t0 - bmax.z) < 0.05) {
-    vec3 pc = ro + rd * t0 - vec3(0.0, 0.0, 0.5 * uVox.z);
-    vec4 s = S(pc);
-    vec3 c = vec3(pow(den(pc), 1.4) * 0.95 + 0.02);
-    float al = 0.92;
-    if (s.r > 0.5) { c = mix(c, vec3(0.22, 0.48, 0.88), 0.35); al = 0.5; }
-    if (s.a > 0.4 && uShowVes > 0.5) { c = mix(c, vec3(0.80, 0.33, 0.39), 0.6); al = 0.9; }
-    if (s.b > ET && uShowEmph > 0.5) { c = EMPH; al = 0.95; }
-    col += (1.0 - a) * c * al; a += (1.0 - a) * al;
+  // o raio entra na parte que sobrou pela face do corte: ali está a fatia, opaca
+  if (ax > 0 && t0 > uNear) {
+    vec3 pc = ro + rd * t0;
+    float off = ax == 1 ? pc.z - uCutPos : ax == 2 ? pc.y - uCutPos : pc.x - uCutPos;
+    if (abs(off) < 0.05) {
+      vec3 c = cutFace(pc, t0, ax);
+      c *= 1.0 - 0.28 * smoothstep(0.55, 1.8, rr);
+      outColor = vec4(c, 1.0);
+      return;
+    }
   }
 
   vec4 s = S(ro + rd * t);
   float pE = s.b, pV = s.a, pA = s.g, pR = s.r;
-  bool inVessel = pV > uVesT; // câmera dentro de um vaso: atravessa sem desenhar a parede por dentro
-  bool camIn = uInside > 0.01 && pE > ET; // o raio começa dentro do bolsão: a primeira parede é opaca
+  bool inVessel = pV > 0.0; // câmera dentro de um vaso: atravessa sem desenhar a parede por dentro
+  bool camIn = uInside > 0.01 && pE > 0.0; // o raio começa dentro do bolsão: a primeira parede é opaca
   bool hit = false;
   float st = uStep;
   float walls = 0.0; // paredes de bolsão já atravessadas (as de trás contam menos)
-  for (int i = 0; i < 1500; i++) {
-    st = (max(pR, pA) < 0.04 && pE < 0.04) ? uStep * 3.0 : uStep;
+  for (int i = 0; i < 1200; i++) {
+    // passo: a superfície desenhada mais perto está a pelo menos |d| (dentro do bolsão, passo fino por causa dos septos)
+    float dmin = abs(pR);
+    if (uShowEmph > 0.5) dmin = pE > 0.0 ? 0.0 : min(dmin, -pE);
+    if (uShowVes > 0.5) dmin = min(dmin, abs(pV));
+    if (uShowAir > 0.5) dmin = min(dmin, abs(pA));
+    st = max(uStep, dmin * 0.8);
     t += st;
     if (t > t1 || a > 0.97) break;
     vec3 p = ro + rd * t;
@@ -334,54 +373,46 @@ void main() {
     float e = s.b, v = s.a, ai = s.g, r = s.r;
 
     // película do pulmão: fina, quase invisível de frente e azul nas bordas (Fresnel)
-    if ((r - RT) * (pR - RT) < 0.0) {
-      vec3 n = normalize(grad(p, 3) + 1e-6);
+    if (r * pR < 0.0) {
+      vec3 ph = ro + rd * (t - st * r / (r - pR));
+      vec3 n = normalize(grad(ph, 3) + 1e-6);
       float c0 = abs(dot(n, rd));
       float fr = pow(1.0 - c0, 3.0);
-      float al = 0.015 + 0.42 * fr;
-      vec3 c = mix(vec3(0.10, 0.28, 0.70), vec3(0.50, 0.78, 1.0), fr);
+      float al = 0.012 + 0.4 * fr;
+      vec3 c = mix(vec3(0.10, 0.28, 0.70), vec3(0.52, 0.80, 1.0), fr);
       c *= exp(-t / 1400.0);
       col += (1.0 - a) * c * al; a += (1.0 - a) * al;
     }
 
-    // bolsão de enfisema: parede fina e translúcida. De frente quase se vê através dela;
+    // bolsão de enfisema: parede translúcida. De frente quase se vê através dela;
     // de lado a parede fica opaca, porque o raio atravessa mais tecido (Fresnel).
-    if (uShowEmph > 0.5 && (e - ET) * (pE - ET) < 0.0) {
-      vec3 g = grad(p, 0);
-      vec3 n = -normalize(g + 1e-6);
+    if (uShowEmph > 0.5 && e * pE < 0.0) {
+      float th = t - st * e / (e - pE); // onde d = 0, por interpolação linear entre os dois passos
+      vec3 ph = ro + rd * th;
+      vec3 n = -normalize(grad(ph, 0) + 1e-6);
       if (dot(n, rd) > 0.0) n = -n;
       bool entering = e > pE;
-      uint id = idAt(p + (entering ? rd : -rd) * uVox.x * 1.5);
-      if (id == 0u) id = idAt(p + (entering ? rd : -rd) * uVox.x * 3.0);
+      uint id = idAt(ph + (entering ? rd : -rd) * uVox.x * 1.2);
+      if (id == 0u) id = idAt(ph + (entering ? rd : -rd) * uVox.x * 2.5);
       float fid = float(id);
       bool sel = uSel > 0.5 && abs(fid - uSel) < 0.5;
       bool hov = uHover > 0.5 && abs(fid - uHover) < 0.5;
-      // relevo da parede: o gradiente da densidade real, só a parte tangente (as paredes mais à frente,
-      // que o médico vê de perto, ganham o detalhe; as de trás ficam lisas para não pesar)
+      // relevo leve tirado da densidade real, só nas paredes da frente
       vec3 nb = n;
-      float dn = den(p);
-      if (walls < 1.5) nb = normalize(n - tangential(gradDen(p), n) * 4.0);
-      vec3 base = WALL * mix(0.8, 1.2, smoothstep(0.02, 0.12, dn));
-      // todos os bolsões têm um calor discreto, para o médico achá-los; o selecionado acende em laranja
-      base = mix(base, EMPH, sel ? 0.85 : hov ? 0.65 : 0.38);
-      if (uSel > 0.5 && !sel && !hov) base = mix(WALL, vec3(0.5), 0.3) * mix(0.8, 1.2, smoothstep(0.02, 0.12, dn));
+      float dn = den(ph);
+      if (walls < 1.5) nb = normalize(n - tangential(gradDen(ph), n) * 1.6);
+      vec3 base = WALL * mix(0.86, 1.12, smoothstep(0.02, 0.12, dn));
+      base = mix(base, EMPH, sel ? 0.88 : hov ? 0.7 : 0.5);
+      if (uSel > 0.5 && !sel && !hov) base = mix(WALL, vec3(0.55), 0.35) * mix(0.86, 1.12, smoothstep(0.02, 0.12, dn));
       float fr = pow(1.0 - abs(dot(n, rd)), 2.0);
-      vec3 c = shade(p, nb, rd, base, 0.38, 0.45, lr, 1.0);
-      float glow = sel ? 0.35 + 0.2 * sin(uTime * 4.0) : hov ? 0.3 : 0.0;
-      c += glow * EMPH + (sel || hov ? fr * EMPH * 0.6 : vec3(0.0));
-      float al = (0.30 + 0.62 * fr) * (entering ? 1.0 : 0.6) / (1.0 + 0.5 * walls);
-      if (sel || hov) al = max(al, 0.42);
+      vec3 c = shade(ph, nb, rd, base, 0.34, 0.45, lr, 1.0);
+      float glow = sel ? 0.28 + 0.12 * sin(uTime * 3.0) : hov ? 0.25 : 0.0;
+      c += glow * EMPH + fr * EMPH * (sel || hov ? 0.7 : 0.25);
+      float al = (0.36 + 0.58 * fr) * (entering ? 1.0 : 0.55) / (1.0 + 0.6 * walls);
+      if (sel || hov) al = max(al, 0.5);
       if (camIn && walls < 0.5 && !entering) {
-        // parede do bolsão em que a câmera está: bisseção acha F = nível e a parede vira superfície opaca
-        float ta = t - st, tb = t;
-        float fa = fld(ro + rd * ta, 0) - ET;
-        for (int j = 0; j < 6; j++) {
-          float tm = 0.5 * (ta + tb);
-          float fm = fld(ro + rd * tm, 0) - ET;
-          if ((fm < 0.0) == (fa < 0.0)) { ta = tm; fa = fm; } else tb = tm;
-        }
-        vec3 ph = ro + rd * (0.5 * (ta + tb));
-        vec3 nw = normalize(grad(ph, 0) + 1e-6); // o campo cresce para dentro: ∇F aponta para a câmera
+        // parede do bolsão em que a câmera está: vira superfície opaca, vista como numa endoscopia
+        vec3 nw = normalize(grad(ph, 0) + 1e-6); // d cresce para dentro: ∇d aponta para a câmera
         if (dot(nw, rd) > 0.0) nw = -nw;
         c = mix(c, wetWall(ph, nw, rd), uInside);
         al = mix(al, 1.0, uInside);
@@ -390,55 +421,56 @@ void main() {
       walls += 1.0;
     }
     // dentro do bolsão sobra o que não se rompeu: septos finos, onde a densidade sobe um pouco
-    if (uShowEmph > 0.5 && e > 0.55) {
+    if (uShowEmph > 0.5 && e > 1.0) {
       float dn = den(p);
       float al = smoothstep(0.055, 0.11, dn) * mix(0.06, 0.1, uInside) * st;
-      // por dentro, os septos só aparecem onde a lanterna alcança
       float lt = 1.0 / (1.0 + (t / uInRange) * (t / uInRange));
       vec3 sc = mix(WALL * 0.35, PLEURA * 0.8 * lt, uInside);
       col += (1.0 - a) * sc * al; a += (1.0 - a) * al;
     }
 
     // vasos: superfície translúcida, que some com a distância e não esconde os bolsões atrás
-    if (uShowVes > 0.5 && !inVessel && v > uVesT && pV <= uVesT) {
-      vec3 n = -normalize(grad(p, 1) + 1e-6);
+    if (uShowVes > 0.5 && !inVessel && v > 0.0 && pV <= 0.0) {
+      vec3 ph = ro + rd * (t - st * v / (v - pV));
+      vec3 n = -normalize(grad(ph, 1) + 1e-6);
       if (dot(n, rd) > 0.0) n = -n;
       float fr = pow(1.0 - abs(dot(n, rd)), 2.0);
-      vec3 c = shade(p, n, rd, VESSEL, 0.45, 0.3, lr, 1.0);
-      float al = (0.22 + 0.5 * fr) * mix(1.0, 0.35, smoothstep(60.0, 380.0, t));
+      vec3 c = shade(ph, n, rd, VESSEL, 0.42, 0.3, lr, 1.0);
+      float al = (0.3 + 0.5 * fr) * mix(1.0, 0.4, smoothstep(60.0, 380.0, t));
       col += (1.0 - a) * c * al; a += (1.0 - a) * al;
     }
-    if (inVessel && v <= uVesT) inVessel = false;
+    if (inVessel && v <= 0.0) inVessel = false;
 
-    if (uShowAir > 0.5 && (ai - AT) * (pA - AT) < 0.0) { hit = true; pE = e; pV = v; pA = ai; pR = r; break; }
+    if (uShowAir > 0.5 && ai * pA < 0.0 && ai > pA) { hit = true; pE = e; pV = v; pA = ai; pR = r; break; }
     pE = e; pV = v; pA = ai; pR = r;
   }
 
   vec3 outc = col;
   if (hit) {
-    // bisseção no último passo: acha t com F(o + t·d) = nível
+    // interpolação linear no último passo e duas bisseções: acha t com d(o + t·d) = 0
     float ta = t - st, tb = t;
-    float fa = fld(ro + rd * ta, 2) - AT;
-    for (int j = 0; j < 6; j++) {
+    float fa = pA, fb;
+    float th = ta;
+    for (int j = 0; j < 3; j++) {
       float tm = 0.5 * (ta + tb);
-      float fm = fld(ro + rd * tm, 2) - AT;
+      float fm = fld(ro + rd * tm, 2);
       if ((fm < 0.0) == (fa < 0.0)) { ta = tm; fa = fm; } else tb = tm;
     }
-    float th = 0.5 * (ta + tb);
+    fb = fld(ro + rd * tb, 2);
+    th = ta + (tb - ta) * fa / (fa - fb + 1e-6);
     vec3 p = ro + rd * th;
-    vec3 n = -normalize(grad(p, 2) + 1e-6); // o campo cai para fora: −∇F aponta para fora
+    vec3 n = -normalize(grad(p, 2) + 1e-6); // d cai para fora: −∇d aponta para fora
     if (dot(n, rd) > 0.0) n = -n;
     // mucosa: relevo pelo gradiente da densidade (cartilagens, dobras) e um ruído fino de superfície
-    vec3 b = tangential(gradDen(p - n * uVox.x), n) * 3.0 + tangential(gradNoise(p * 1.6), n) * 0.22;
+    vec3 b = tangential(gradDen(p - n * uVox.x), n) * 2.2 + tangential(gradNoise(p * 1.6), n) * 0.18;
     vec3 nb = normalize(n - b);
     float dn = den(p - n * uVox.x * 1.5);
-    vec3 base = MUCOSA * mix(0.75, 1.1, smoothstep(0.2, 0.7, dn)) * mix(0.88, 1.06, fbm(p * 0.35));
+    vec3 base = MUCOSA * mix(0.75, 1.1, smoothstep(0.2, 0.7, dn)) * mix(0.9, 1.05, fbm(p * 0.35));
     vec3 c = shade(p, nb, rd, base, 0.32, 0.35, lr, occlusion(p, n));
     outc = col + (1.0 - a) * c;
   }
   // exposição filmica e uma vinheta leve, como na imagem de uma ótica
   outc = filmic(outc);
-  float rr = length(vUv * asp);
   outc *= 1.0 - mix(0.28, 0.38, uLens) * smoothstep(mix(0.55, 0.75, uLens), 1.8, rr);
   // imagem redonda da ótica, com borda preta: na entrada o círculo vem de fora e fecha até o tamanho final
   float rim = mix(3.2, 1.5, uLens);
@@ -498,7 +530,7 @@ export class LungRenderer {
     gl.linkProgram(p)
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? 'erro no programa')
     this.prog = p
-    for (const n of ['uVol', 'uId', 'uDen', 'uSize', 'uVox', 'uCam', 'uF', 'uR', 'uU', 'uTan', 'uSel', 'uHover', 'uTime', 'uNear', 'uStep', 'uCutZ', 'uVesT', 'uShowVes', 'uShowAir', 'uShowEmph', 'uInside', 'uInRange', 'uLens', 'uOnly', 'uBox0', 'uBox1'])
+    for (const n of ['uVol', 'uId', 'uDen', 'uSize', 'uVox', 'uCam', 'uF', 'uR', 'uU', 'uTan', 'uSel', 'uHover', 'uTime', 'uNear', 'uStep', 'uCutAxis', 'uCutPos', 'uRes', 'uShowVes', 'uShowAir', 'uShowEmph', 'uInside', 'uInRange', 'uLens', 'uOnly', 'uBox0', 'uBox1'])
       this.loc[n] = gl.getUniformLocation(p, n)
     this.vao = gl.createVertexArray()!
   }
@@ -563,8 +595,10 @@ export class LungRenderer {
     gl.uniform1f(L.uTime, o.time)
     gl.uniform1f(L.uNear, o.near)
     gl.uniform1f(L.uStep, o.step)
-    gl.uniform1f(L.uCutZ, o.cutZ)
-    gl.uniform1f(L.uVesT, o.vesselT)
+    const legacy = o.cutZ !== undefined && o.cutZ < this.size[2]
+    gl.uniform1f(L.uCutAxis, o.cutAxis ?? (legacy ? 1 : 0))
+    gl.uniform1f(L.uCutPos, o.cutPos ?? (legacy ? o.cutZ! : 0))
+    gl.uniform2f(L.uRes, w, h)
     gl.uniform1f(L.uShowVes, o.showVessels ? 1 : 0)
     gl.uniform1f(L.uShowAir, o.showAirways ? 1 : 0)
     gl.uniform1f(L.uShowEmph, o.showEmph ? 1 : 0)

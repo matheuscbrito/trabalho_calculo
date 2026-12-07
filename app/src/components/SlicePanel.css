@@ -1,0 +1,42 @@
+.slice-panel {
+  position: absolute; right: 16px; top: 16px; width: 288px; z-index: 3; box-sizing: border-box;
+  background: rgba(12, 15, 20, 0.82); backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 14px; padding: 12px;
+  color: var(--text-primary); display: flex; flex-direction: column; gap: 10px;
+}
+.sp-head { display: flex; align-items: baseline; gap: 8px; }
+.sp-title { font-weight: 600; font-size: 14px; }
+.sp-sub { flex: 1; font-family: var(--mono); font-size: 11px; color: var(--text-secondary); }
+.sp-close {
+  background: none; border: 0; color: var(--text-tertiary); font-size: 18px; line-height: 1;
+  cursor: pointer; padding: 0 2px; align-self: center;
+}
+.sp-close:hover { color: var(--text-primary); }
+.sp-seg { display: flex; background: rgba(255, 255, 255, 0.05); border-radius: 9px; padding: 2px; gap: 2px; }
+.sp-seg button {
+  flex: 1; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 12px;
+  padding: 5px 0; border-radius: 7px; cursor: pointer;
+}
+.sp-seg button.sp-on { background: #ff7a3c; color: #1a0d05; font-weight: 600; }
+.sp-view { display: flex; justify-content: center; }
+.sp-canvas { display: block; background: #000; border-radius: 10px; }
+.sp-ctl { display: flex; align-items: center; gap: 6px; }
+.sp-btn {
+  width: 26px; height: 26px; flex: none; border: 0; border-radius: 7px; cursor: pointer;
+  background: rgba(255, 255, 255, 0.07); color: var(--text-primary); font-size: 14px; line-height: 1;
+}
+.sp-btn:hover { background: rgba(255, 255, 255, 0.14); }
+.sp-play { font-size: 10px; }
+.sp-range { flex: 1; min-width: 0; height: 16px; margin: 0; background: transparent; accent-color: #ff7a3c; cursor: pointer; }
+.sp-label { font-size: 11px; color: var(--text-tertiary); }
+.sp-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: -4px; }
+.sp-none { font-size: 12px; color: var(--text-tertiary); }
+.sp-chip {
+  border: 1px solid rgba(255, 255, 255, 0.1); background: rgba(255, 255, 255, 0.05); color: var(--text-secondary);
+  font-family: var(--mono); font-size: 11px; padding: 2px 8px; border-radius: 999px; cursor: pointer;
+}
+.sp-chip:hover { color: var(--text-primary); }
+.sp-chip.sp-sel { background: #ff7a3c; border-color: #ff7a3c; color: #1a0d05; }
+@media (max-width: 760px) { .slice-panel { display: none; } }
+/* o 3D estica todo canvas da .voo para a tela inteira: aqui não */
+.voo .slice-panel canvas.sp-canvas { position: relative; inset: auto; touch-action: auto; display: block; }
