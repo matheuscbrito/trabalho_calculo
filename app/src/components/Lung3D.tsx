@@ -568,10 +568,16 @@ function LevelCard({ data, hovered, lungL }: { data: Volume3D; hovered: Cluster 
       </ol>
 
       <div className="voo-panel-h sub">Superfície de nível <span>f(x, y, z) = −950</span></div>
-      <p>Cada bolha laranja é uma região onde a densidade fica abaixo de −950 HU, separada do resto do pulmão pela superfície de nível:</p>
+      <p>Cada bolsão é uma região onde a densidade fica abaixo de −950 HU, separada do resto do pulmão pela superfície de nível. A parede dele é desenhada translúcida, como o tecido fino que sobra; o bolsão escolhido acende em laranja.</p>
       <Tex className="formula slim">{String.raw`B = \{(x,y,z) \in P : f(x,y,z) \le -950\}`}</Tex>
       <p>Para iluminar cada ponto da superfície, a normal vem do gradiente, como na etapa 01, agora com três variáveis:</p>
       <Tex className="formula slim">{String.raw`\vec n = -\frac{\nabla F}{\|\nabla F\|},\quad \nabla F = \left(\tfrac{\partial F}{\partial x}, \tfrac{\partial F}{\partial y}, \tfrac{\partial F}{\partial z}\right)`}</Tex>
+
+      <div className="voo-panel-h sub">A luz também é cálculo <span>lanterna na câmera</span></div>
+      <p>A luz sai da câmera, como num broncoscópio, e enfraquece com o quadrado da distância d. O quanto cada ponto recebe vem do produto escalar entre a normal e a direção da luz:</p>
+      <Tex className="formula slim">{String.raw`I = \frac{\max(\vec n \cdot \vec L,\,0)}{1 + (d/d_0)^2}`}</Tex>
+      <p>O relevo da parede vem do próprio exame: a parte do gradiente da densidade que é tangente à superfície entorta um pouco a normal.</p>
+      <Tex className="formula slim">{String.raw`\vec n' \propto \vec n - k\,\big(\nabla f - (\nabla f\cdot\vec n)\,\vec n\big)`}</Tex>
       <p className="muted small">
         {hovered
           ? <>Bolsão {hovered.id}: {fmt(hovered.volumeCm3, 1)} cm³, pulmão {hovered.side}. Clique para ir até ele.</>

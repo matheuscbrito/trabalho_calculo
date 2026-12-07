@@ -384,7 +384,7 @@ a { color: inherit; text-decoration: none; }
 .voo-page { margin: 0 -14px; }
 .voo {
   position: relative; height: calc(100vh - 110px); min-height: 560px; border-radius: 18px; overflow: hidden;
-  border: 1px solid var(--line); background: #05070a; user-select: none;
+  border: 1px solid var(--line); background: #000; user-select: none;
 }
 .voo.full { height: 100vh; border-radius: 0; border: 0; }
 .voo canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
