@@ -42,8 +42,11 @@ export default function Stack3D({ summary, sliceIndex, onSlice, revealUpTo }: Pr
     // a pilha ocupa a faixa central; topo = fatia mais alta (cranial)
     const span = n * gap * Math.sin((58 * Math.PI) / 180)
     const top = r.top + r.height / 2 - span / 2
-    const k = 1 - (clientY - top) / span
-    onSlice(Math.max(0, Math.min(n - 1, Math.round(k * (n - 1)))))
+    const pos = (1 - (clientY - top) / span) * (n - 1)
+    // histerese: só troca de fatia quando o mouse passa bem do meio entre duas,
+    // para um tremor de 1 px na fronteira não ficar alternando entre elas
+    if (Math.abs(pos - sliceIndex) < 0.7) return
+    onSlice(Math.max(0, Math.min(n - 1, Math.round(pos))))
   }
 
   return (

@@ -184,7 +184,9 @@ a { color: inherit; text-decoration: none; }
 .stack-wrap { position: relative; aspect-ratio: 1; perspective: 1400px; cursor: ns-resize; overflow: hidden; border-radius: 12px;
   background: radial-gradient(closest-side, rgba(51, 140, 237, 0.08), transparent); }
 .stack { position: absolute; left: 50%; top: 50%; width: 0; height: 0; transform-style: preserve-3d; transition: transform 0.6s var(--ease); }
-.plane { position: absolute; transform-style: preserve-3d; transition: opacity 0.35s, transform 0.45s var(--ease), filter 0.3s; }
+/* sem transição em transform: a fatia atual muda a cada poucos pixels de mouse, e animar o "salto"
+   de cada fatia fazia a pilha ondular para cima e para baixo */
+.plane { position: absolute; transform-style: preserve-3d; transition: opacity 0.35s, filter 0.3s; }
 .plane canvas { display: block; width: 100%; height: 100%; }
 .plane.current { filter: drop-shadow(0 0 10px rgba(51, 140, 237, 0.9)); }
 .plane.hidden { opacity: 0 !important; }
