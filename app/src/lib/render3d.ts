@@ -87,9 +87,22 @@ float fld(vec3 p, int k) {
   vec4 s = S(p);
   return k == 0 ? s.b : k == 1 ? s.a : k == 2 ? s.g : s.r;
 }
+// Onde a componente m do campo cruza zero entre ta e tb (fa e fb com sinais opostos): falsa posição
+// com o ajuste de Illinois (4 passos). Só a interpolação linear do passo deixava a parede "nadar":
+// o erro dependia de onde caía o passo, e o passo muda quando a câmera anda.
+float refineHit(vec3 ro, vec3 rd, float ta, float tb, float fa, float fb, vec4 m) {
+  int side = 0;
+  for (int i = 0; i < 4; i++) {
+    float tm = (ta * fb - tb * fa) / (fb - fa);
+    float fm = dot(S(ro + rd * tm), m);
+    if (fm * fb > 0.0) { tb = tm; fb = fm; if (side == -1) fa *= 0.5; side = -1; }
+    else { ta = tm; fa = fm; if (side == 1) fb *= 0.5; side = 1; }
+  }
+  return (ta * fb - tb * fa) / (fb - fa);
+}
 // gradiente por diferenças centrais: ∂d/∂x ≈ (d(x+h) − d(x−h)) / 2h, idem em y e z
 vec3 grad(vec3 p, int k) {
-  vec3 h = uVox * vec3(0.75, 0.75, 0.45);
+  vec3 h = uVox * vec3(1.0, 1.0, 0.5);
   return vec3(
     fld(p + vec3(h.x, 0, 0), k) - fld(p - vec3(h.x, 0, 0), k),
     fld(p + vec3(0, h.y, 0), k) - fld(p - vec3(0, h.y, 0), k),
@@ -223,11 +236,20 @@ float cavityAO(vec3 p, vec3 n) {
 //  - umidade: tecido fosco por baixo + película de muco lisa por cima (verniz GGX quase espelhado),
 //    com espessura variável, por isso o brilho aparece em manchas e se mexe com a câmera
 vec3 wetWall(vec3 p, vec3 n, vec3 rd) {
-  vec3 b = tangential(gradDen(p - n * uVox.x), n) * 2.2 + tangential(gradNoise(p * 0.7), n) * 0.5 + tangential(gradNoise(p * 2.4 + 3.0), n) * 0.14;
+  // tamanho do pixel na parede (mm): um detalhe de frequência f só entra se couber em alguns pixels,
+  // senão ele cintila quando a câmera anda (é o mesmo critério de Nyquist da amostragem)
+  float w = length(p - uCam) * 2.0 * uTan.y / uRes.y;
+  float k1 = 1.0 - smoothstep(0.18, 0.45, w * 0.7), k2 = 1.0 - smoothstep(0.18, 0.45, w * 2.4);
+  float kc = 1.0 - smoothstep(0.15, 0.4, w * 0.95);
+  // o relevo do exame vem de voxels de 1 × 1 × 3 mm: de perto vira degraus, então ele pesa menos
+  // e o relevo fino fica com o ruído, que é contínuo
+  vec3 b = tangential(gradDen(p - n * uVox.x * 1.5), n) * 1.2 + tangential(gradNoise(p * 0.7), n) * 0.5 * k1 + tangential(gradNoise(p * 2.4 + 3.0), n) * 0.14 * k2;
   vec3 nb = normalize(n - b);
-  // vasos maiores e mais escuros em manchas (onde passam), capilares finos e claros no resto
+  // vasos maiores e mais escuros em manchas (onde passam), capilares finos e claros no resto;
+  // a crista engrossa com o pixel, para a linha nunca ficar mais fina que ele
   float patchy = smoothstep(0.35, 0.7, vnoise(p * 0.12 + 21.0));
-  float cap = max(smoothstep(0.955, 0.988, ridge(p * 0.3)) * mix(0.35, 1.0, patchy), 0.35 * smoothstep(0.965, 0.992, ridge(p * 0.95 + 11.0)) * patchy);
+  float aw = clamp(w * 0.3, 0.0, 0.03);
+  float cap = max(smoothstep(0.955 - aw, 0.988, ridge(p * 0.3)) * mix(0.35, 1.0, patchy), 0.35 * kc * smoothstep(0.965 - aw, 0.992, ridge(p * 0.95 + 11.0)) * patchy);
   vec3 base = PLEURA * mix(0.8, 1.12, fbm(p * 0.2));
   base = mix(base, CAPIL, cap * 0.6);
 
@@ -247,7 +269,12 @@ vec3 wetWall(vec3 p, vec3 n, vec3 rd) {
   float spec = ggx(nb, L, V, 0.5, 0.03);
   float film = fbm(p * 0.5 + 5.0);
   vec3 nc = normalize(n - b * 0.3); // o muco alisa o relevo
-  float coat = min(ggx(nc, L, V, mix(0.1, 0.3, film), 0.02), 20.0) * smoothstep(0.2, 0.5, film + 0.15);
+  spec *= mix(0.5, 1.0, k2);
+  // brilho do muco: onde a parede dobra forte (a normal muda muito dentro de um pixel) o reflexo fica
+  // mais espalhado, senão vira pontinhos brancos que piscam (aliasing especular)
+  float bend = length(b) + (1.0 - k2) * 0.5;
+  float cr = clamp(mix(0.14, 0.32, film) + 0.35 * bend, 0.14, 0.6);
+  float coat = min(ggx(nc, L, V, cr, 0.02), 6.0) * smoothstep(0.2, 0.5, film + 0.15);
   return (base * dif * 1.05 + sss) * lit * ao + vec3(1.0, 0.97, 0.93) * (spec * 0.35 + coat * 1.1) * lit;
 }
 
@@ -375,7 +402,7 @@ void main() {
 
     // película do pulmão: fina, quase invisível de frente e azul nas bordas (Fresnel)
     if (r * pR < 0.0) {
-      vec3 ph = ro + rd * (t - st * r / (r - pR));
+      vec3 ph = ro + rd * refineHit(ro, rd, t - st, t, pR, r, vec4(1, 0, 0, 0));
       vec3 n = normalize(grad(ph, 3) + 1e-6);
       float c0 = abs(dot(n, rd));
       float fr = pow(1.0 - c0, 3.0);
@@ -388,7 +415,7 @@ void main() {
     // bolsão de enfisema: parede translúcida. De frente quase se vê através dela;
     // de lado a parede fica opaca, porque o raio atravessa mais tecido (Fresnel).
     if (uShowEmph > 0.5 && e * pE < 0.0) {
-      float th = t - st * e / (e - pE); // onde d = 0, por interpolação linear entre os dois passos
+      float th = refineHit(ro, rd, t - st, t, pE, e, vec4(0, 0, 1, 0)); // onde d = 0
       vec3 ph = ro + rd * th;
       vec3 n = -normalize(grad(ph, 0) + 1e-6);
       if (dot(n, rd) > 0.0) n = -n;
@@ -432,7 +459,7 @@ void main() {
 
     // vasos: superfície translúcida, que some com a distância e não esconde os bolsões atrás
     if (uShowVes > 0.5 && !inVessel && v > 0.0 && pV <= 0.0) {
-      vec3 ph = ro + rd * (t - st * v / (v - pV));
+      vec3 ph = ro + rd * refineHit(ro, rd, t - st, t, pV, v, vec4(0, 0, 0, 1));
       vec3 n = -normalize(grad(ph, 1) + 1e-6);
       if (dot(n, rd) > 0.0) n = -n;
       float fr = pow(1.0 - abs(dot(n, rd)), 2.0);

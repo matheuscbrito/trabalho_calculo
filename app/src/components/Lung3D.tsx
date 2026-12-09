@@ -141,6 +141,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     cutPos: 0, // mm, suavizado
     cutTarget: 0,
     scale: Math.min(window.devicePixelRatio || 1, 1.5),
+    scaledAt: 0, // quando a resolução mudou pela última vez (ms)
     still: 0, // desde quando nada se mexe (ms): parado, desenha em resolução cheia
     sharp: false, // o quadro na tela já é o de resolução cheia
     lastKey: '',
@@ -255,14 +256,17 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     startFlight(points, looks, stops, 'free', false, dwells, [], { lens, speed: 160, maxTravel: 2.4 })
   }, [data, startFlight])
 
-  // Sair do bolsão: a câmera recua pela direção de onde olha e para do lado de fora, olhando para ele
+  // Sair do bolsão: a câmera recua para fora dele (a ótica fecha) e, sem parar, volta para a vista de
+  // longe do pulmão inteiro, olhando para ele. O bolsão continua selecionado.
   const exitBulla = useCallback(() => {
     const s = S.current
     const cl = data?.clusters.find((c) => c.id === s.inId)
     if (!cl) return
-    const d = Math.max(22, Math.min(95, cl.r * 3.2 + 18))
-    const vp = add(cl.c, mul(s.fwd, -d))
-    startFlight([s.pos, vp], [add(s.pos, mul(s.fwd, 80)), cl.c], [cl.id], 'free', false, [0], [], { lens: ['out'], speed: 120, maxTravel: 2.2 })
+    const home = orbitPos(s.home)
+    const away = norm(sub(home, cl.c))
+    const vp = add(cl.c, mul(away, Math.max(18, Math.min(60, cl.r * 2.2 + 12)))) // saída pelo lado de quem vai para casa
+    startFlight([s.pos, vp, home], [add(s.pos, mul(s.fwd, 80)), cl.c, s.home.target], [cl.id, 0], 'orbit', false, [0, 0], [],
+      { lens: ['out', null], speed: 220, maxTravel: 2.6 })
   }, [data, startFlight])
 
   const flyHome = useCallback(() => {
@@ -592,7 +596,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
             if (e >= M) break
             const n = fieldNormal(data, np, 2)
             const vn = dot(s.vel, n)
-            if (vn < 0) s.vel = sub(s.vel, mul(n, vn * 1.25))
+            if (vn < 0) s.vel = sub(s.vel, mul(n, vn)) // sem quique: encostar não sacode a câmera
             if (s.push * dot(s.fwd, n) < 0) s.push = 0
             const hard = e < M * 0.35 // encostou: corrige de uma vez; na faixa de folga, devagar
             np = add(np, mul(n, (M - e) * (hard ? 1 : 1 - Math.exp(-16 * dt))))
@@ -658,8 +662,10 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
         else if (!moved && s.sharp) renderer.current.draw(cam, opts)
         else if (measure && !s.sharp) {
           const ms = renderer.current.timeDraw(cam, opts)
-          const next = ms > 15 ? Math.max(0.45, s.scale * 0.85) : ms < 7 ? Math.min(maxScale(), s.scale * 1.08) : s.scale
-          if (Math.abs(next - s.scale) > 0.01) { s.scale = next; fit() }
+          // a resolução só muda com folga (abaixo de 6 ms ou acima de 17 ms) e no máximo a cada 1,2 s:
+          // trocar de tamanho a todo momento fazia a imagem "respirar" e tremer enquanto se anda
+          const next = ms > 17 ? Math.max(0.5, s.scale * 0.85) : ms < 6 ? Math.min(maxScale(), s.scale * 1.08) : s.scale
+          if (Math.abs(next - s.scale) > 0.01 && now - s.scaledAt > 1200) { s.scale = next; s.scaledAt = now; fit() }
         } else renderer.current.draw(cam, opts)
       }
       s.lastKey = key
