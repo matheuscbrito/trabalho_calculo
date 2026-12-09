@@ -36,7 +36,7 @@ export default function Intro() {
         </div>
         <figure className="hero-fig">
           <HeroLung3D />
-          <figcaption>Pulmão do paciente 1, montado a partir da tomografia. Arraste para girar e passe o mouse para ver por dentro.</figcaption>
+          <figcaption>Pulmão do paciente 1, montado a partir da tomografia. Arraste para girar e <span className="on-mouse">passe o mouse</span><span className="on-touch">toque</span> para ver por dentro.</figcaption>
         </figure>
       </section>
 

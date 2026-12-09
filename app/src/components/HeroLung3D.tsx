@@ -305,6 +305,7 @@ export default function HeroLung3D() {
 
     const down = (e: PointerEvent) => {
       S.drag = { x: e.clientX, y: e.clientY, moved: 0 }
+      if (e.pointerType === 'touch') { const rect = cv.getBoundingClientRect(); S.mouse = { x: e.clientX - rect.left, y: e.clientY - rect.top } } // no toque, a lente vai onde o dedo encosta
       cv.setPointerCapture(e.pointerId)
       S.lastInput = performance.now()
     }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type PointerEvent as RPointerEvent } from 'react'
 import { add, dot, flightAt, makeFlight, mul, norm, sub, len, type Flight, type FlightState } from '../lib/flight'
 import { cameraBasis, LungRenderer, project, type Camera } from '../lib/render3d'
 import { fmt, VOO } from '../lib/ui'
@@ -110,6 +110,9 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
   const [cut, setCut] = useState<{ axis: CutAxis; index: number } | null>(null) // plano de corte ou null
   const [full, setFull] = useState(false)
   const [lamp, setLamp] = useState(1) // intensidade da lanterna dentro do bolsão
+  // tela de toque (celular, tablet): joystick para andar, botões de subir e descer, pinça para aproximar
+  const [touch] = useState(() => typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches)
+  const thumbRef = useRef<HTMLDivElement>(null)
 
   // Estado que muda a cada quadro fica em ref (não re-renderiza o React 60 vezes por segundo)
   const S = useRef({
@@ -151,6 +154,8 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     lock: 0, // bolsão que segura a câmera: andando, a parede não deixa sair (só o botão Sair)
     lockMargin: 1.5, // quanto a câmera fica longe da parede (mm)
     lamp: 1, // intensidade da lanterna (1 = normal)
+    joy: [0, 0] as [number, number], // joystick de toque: x vira de lado, y anda para a frente (−1..1)
+    lift: 0, // botões de toque: sobe (+1) ou desce (−1)
     fov: FOV,
     lookAround: [] as boolean[], // paradas dentro de um bolsão: a câmera olha em volta
     lensLegs: [] as Lens[], // trechos que entram num bolsão ou saem dele: a ótica abre ou fecha no fim/começo
@@ -415,13 +420,32 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     let hoverRaf = 0
     const s = S.current
 
+    // dedos na tela: com dois, a pinça aproxima (por fora) ou anda para a frente e para trás (por dentro)
+    const fingers = new Map<number, { x: number; y: number }>()
+    let pinch = 0
+    const spread = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y) }
     const down = (e: PointerEvent) => {
-      drag = { x: e.clientX, y: e.clientY, moved: 0 }
       cv.setPointerCapture(e.pointerId)
       s.lastInput = performance.now()
+      if (e.pointerType === 'touch') {
+        fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+        if (fingers.size === 2) { pinch = spread(); drag = null; return }
+        if (fingers.size > 2) return
+      }
+      drag = { x: e.clientX, y: e.clientY, moved: 0 }
     }
     const move = (e: PointerEvent) => {
+      if (fingers.has(e.pointerId)) fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (fingers.size >= 2 && pinch > 0) {
+        const d = spread()
+        s.lastInput = performance.now()
+        if (s.mode === 'orbit') s.orbitT.dist = Math.max(30, Math.min(s.home.dist * 2.2, s.orbitT.dist * (pinch / d)))
+        else if (s.mode === 'free') s.push = Math.max(-80, Math.min(80, s.push + (d - pinch) * (s.inK > 0.5 ? 0.06 : 0.35)))
+        pinch = d
+        return
+      }
       if (!drag) {
+        if (e.pointerType === 'touch') return
         if (hoverRaf) return
         hoverRaf = requestAnimationFrame(() => {
           hoverRaf = 0
@@ -444,7 +468,18 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
       }
     }
     const up = (e: PointerEvent) => {
-      if (drag && drag.moved < 5 && data) {
+      if (e.pointerType === 'touch') {
+        const was = fingers.size
+        fingers.delete(e.pointerId)
+        if (was >= 2) {
+          // saiu da pinça: o dedo que ficou continua girando, sem virar um toque
+          pinch = 0
+          const rest = [...fingers.values()][0]
+          drag = rest ? { x: rest.x, y: rest.y, moved: 99 } : null
+          return
+        }
+      }
+      if (drag && drag.moved < (e.pointerType === 'touch' ? 10 : 5) && data) {
         const id = pick(e.clientX, e.clientY)
         const cl = data.clusters.find((c) => c.id === id)
         if (cl) flyTo(cl)
@@ -490,6 +525,8 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     cv.addEventListener('pointerdown', down)
     cv.addEventListener('pointermove', move)
     cv.addEventListener('pointerup', up)
+    const cancel = (e: PointerEvent) => { fingers.delete(e.pointerId); pinch = 0; drag = null }
+    cv.addEventListener('pointercancel', cancel)
     cv.addEventListener('wheel', wheel, { passive: false })
     window.addEventListener('keydown', kd)
     window.addEventListener('keyup', ku)
@@ -498,6 +535,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
       cv.removeEventListener('pointerdown', down)
       cv.removeEventListener('pointermove', move)
       cv.removeEventListener('pointerup', up)
+      cv.removeEventListener('pointercancel', cancel)
       cv.removeEventListener('wheel', wheel)
       window.removeEventListener('keydown', kd)
       window.removeEventListener('keyup', ku)
@@ -571,9 +609,9 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
         s.pitch = damp(s.pitch, s.pitchT, 14, dt)
         s.fwd = [Math.cos(s.pitch) * Math.cos(s.yaw), Math.cos(s.pitch) * Math.sin(s.yaw), Math.sin(s.pitch)]
         const k = s.keys
-        const f = (k.has('w') || k.has('arrowup') ? 1 : 0) - (k.has('s') || k.has('arrowdown') ? 1 : 0)
-        const r = (k.has('d') || k.has('arrowright') ? 1 : 0) - (k.has('a') || k.has('arrowleft') ? 1 : 0)
-        const z = (k.has('e') ? 1 : 0) - (k.has('q') ? 1 : 0)
+        const f = (k.has('w') || k.has('arrowup') ? 1 : 0) - (k.has('s') || k.has('arrowdown') ? 1 : 0) - s.joy[1]
+        const r = (k.has('d') || k.has('arrowright') ? 1 : 0) - (k.has('a') || k.has('arrowleft') ? 1 : 0) + s.joy[0]
+        const z = (k.has('e') ? 1 : 0) - (k.has('q') ? 1 : 0) + s.lift
         const { r: right } = cameraBasis(s.fwd)
         const v = (k.has('shift') ? 3 : 1) * (s.inK > 0.5 ? 14 : 45) // dentro do bolsão, devagar
         const want = add(add(mul(s.fwd, f * v), mul(right, r * v)), [0, 0, z * v])
@@ -712,10 +750,28 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
   const selected = data?.clusters.find((c) => c.id === sel) ?? null
   const laa = data ? (100 * data.lowCm3) / data.lungCm3 : 0
   // fatia do exame que passa pelo centróide do bolsão escolhido (base 0)
+  // joystick: o polegar arrasta a bolinha; a distância ao centro vira a velocidade (como W A S D, mas gradual)
+  const JOY_R = 44
+  const joyMove = (e: RPointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect()
+    let dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2)
+    const m = Math.hypot(dx, dy)
+    if (m > JOY_R) { dx *= JOY_R / m; dy *= JOY_R / m }
+    S.current.joy = [dx / JOY_R, dy / JOY_R]
+    S.current.lastInput = performance.now()
+    if (thumbRef.current) thumbRef.current.style.transform = `translate(${dx}px, ${dy}px)`
+  }
+  const takeControl = () => { const s = S.current; if (s.mode !== 'free') stopFlight('free') } // como apertar W A S D
+  const capture = (e: RPointerEvent<HTMLElement>) => { try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* ponteiro já solto */ } }
+  const joyDown = (e: RPointerEvent<HTMLDivElement>) => { capture(e); takeControl(); joyMove(e) }
+  const joyUp = () => { S.current.joy = [0, 0]; if (thumbRef.current) thumbRef.current.style.transform = '' }
+  const liftDown = (v: number) => (e: RPointerEvent<HTMLButtonElement>) => { capture(e); takeControl(); S.current.lift = v }
+  const liftUp = () => { S.current.lift = 0 }
+
   const centerSlice = selected && data ? data.k0 + Math.max(0, Math.round(selected.c[2] / data.vox[2] - 0.5)) : 0
 
   return (
-    <div className={`voo${full ? ' full' : ''}`} ref={rootRef}>
+    <div className={`voo${full ? ' full' : ''}${touch ? ' touch' : ''}${selected ? ' has-sel' : ''}${hud.inside > 0 ? ' is-in' : ''}`} ref={rootRef}>
       <canvas ref={canvasRef} />
 
       <div className="voo-tags">
@@ -773,7 +829,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
             </>
           ) : (
             <>
-              <button className="vbtn primary" onClick={tour} disabled={!data.clusters.length}>▶  Percorrer os bolsões</button>
+              <button className="vbtn primary tour-btn" onClick={tour} disabled={!data.clusters.length}>▶  Percorrer<span className="lbl-x"> os bolsões</span></button>
               {hud.inside > 0 && <button className="vbtn" onClick={exitBulla}>↩  Sair do bolsão</button>}
             </>
           )}
@@ -806,7 +862,30 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
         </div>
       )}
 
-      {data && (
+      {data && touch && hud.mode !== 'flight' && (
+        <>
+          <div className="joy" onPointerDown={joyDown} onPointerMove={(e) => { if (e.buttons || e.pointerType === 'touch') joyMove(e) }}
+            onPointerUp={joyUp} onPointerCancel={joyUp} aria-label="Andar">
+            <div className="joy-thumb" ref={thumbRef} />
+          </div>
+          <div className="lift">
+            <button onPointerDown={liftDown(1)} onPointerUp={liftUp} onPointerCancel={liftUp} aria-label="Subir">▲</button>
+            <button onPointerDown={liftDown(-1)} onPointerUp={liftUp} onPointerCancel={liftUp} aria-label="Descer">▼</button>
+          </div>
+        </>
+      )}
+
+      {data && touch && (
+        <div className="voo-hint">
+          {hud.mode === 'orbit' && 'um dedo gira · pinça aproxima · toque num bolsão para ir até ele · joystick para entrar'}
+          {hud.mode === 'free' && (hud.inside
+            ? `dentro do bolsão ${hud.inside} · arraste para olhar · joystick anda · ▲ ▼ sobe e desce`
+            : 'arraste para olhar · joystick anda · pinça avança · ▲ ▼ sobe e desce')}
+          {hud.mode === 'flight' && 'toque em Parar aqui para assumir o controle'}
+        </div>
+      )}
+
+      {data && !touch && (
         <div className="voo-hint">
           {hud.mode === 'orbit' && (sel ? 'clique no vazio ou Esc para soltar o bolsão · arraste para girar · roda para aproximar' : 'arraste para girar · roda para aproximar · clique num bolsão para ir até ele · W A S D para entrar')}
           {hud.mode === 'free' && (hud.inside

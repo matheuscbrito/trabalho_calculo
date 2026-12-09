@@ -239,10 +239,20 @@ export default function App({ active, focus }: AppProps) {
     </div>
   )
 
+  // no celular não há roda do mouse nem setas: uma barra para trocar de fatia (só aparece em tela de toque)
+  const sliceNav = summary && (
+    <div className="slider slice-touch">
+      <button className="sn-btn" onClick={() => goSlice(slice - 1)} aria-label="Fatia anterior">‹</button>
+      <input type="range" min={0} max={summary.zs.length - 1} step={1} value={slice} onChange={(e) => goSlice(Number(e.target.value))} />
+      <button className="sn-btn" onClick={() => goSlice(slice + 1)} aria-label="Próxima fatia">›</button>
+      <span className="val">{slice + 1}/{summary.zs.length}</span>
+    </div>
+  )
+
   return (
     <div className="app">
       <header className="topbar">
-        <a className="brand" href={HREF.home}><img src="/favicon.svg" alt="" width={26} height={26} />Dentro do pulmão <span>· Cálculo II</span></a>
+        <a className="brand" href={HREF.home}><img src="/favicon.svg" alt="" width={26} height={26} />Investigação em enfisema <span>· Cálculo II</span></a>
         <nav className="modes" aria-label="Telas">
           <a href={HREF.pulmao} className={focus === 'voo' ? 'on is-voo' : ''}><span className="dot" />Explorar em 3D</a>
           <a href={HREF.passos} className={focus !== 'voo' ? 'on' : ''}>Passo a passo do cálculo</a>
@@ -349,13 +359,15 @@ export default function App({ active, focus }: AppProps) {
                 <>
                   <Viewer summary={summary} data={sliceData} sliceIndex={slice} step={STEPS[fi].view} layers={layers} cLevel={cLevel}
                     onWheel={(d) => goSlice(slice - d)} probe={probe} pinned={pinned} onProbe={onProbe} />
-                  <div className="focus-hint">Passe o mouse na fatia para escolher um pixel · clique para fixar · roda do mouse troca de fatia</div>
+                  <div className="focus-hint"><span className="on-mouse">Passe o mouse na fatia para escolher um pixel · clique para fixar · roda do mouse troca de fatia</span><span className="on-touch">Toque na fatia para escolher um pixel · a barra abaixo troca de fatia</span></div>
+                  {sliceNav}
                 </>
               ) : focus === 'enfisema' ? (
                 <>
                   <Viewer summary={summary} data={sliceData} sliceIndex={slice} step={4} layers={layers} cLevel={cLevel} laaT={laaT}
                     onWheel={(d) => goSlice(slice - d)} probe={null} pinned={false} onProbe={() => {}} />
-                  <div className="focus-hint">Laranja = pulmão com densidade ≤ {laaT} HU · branco = traqueia e brônquios (fora da conta) · roda do mouse ou setas trocam de fatia</div>
+                  <div className="focus-hint">Laranja = pulmão com densidade ≤ {laaT} HU · branco = traqueia e brônquios (fora da conta) <span className="on-mouse"> · roda do mouse ou setas trocam de fatia</span></div>
+                  {sliceNav}
                 </>
               ) : (
                 <>

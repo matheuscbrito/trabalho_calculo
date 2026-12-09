@@ -55,7 +55,10 @@ export default function Stack3D({ summary, sliceIndex, onSlice, revealUpTo }: Pr
       ref={wrapRef}
       onPointerEnter={() => setHovering(true)}
       onPointerLeave={() => { setHovering(false); drag.current = null }}
-      onPointerDown={(e) => { drag.current = { x: e.clientX, rot }; (e.target as Element).setPointerCapture?.(e.pointerId) }}
+      onPointerDown={(e) => {
+        if (e.pointerType === 'touch') pick(e.clientY) // no toque não há mouse passando: tocar escolhe a fatia
+        drag.current = { x: e.clientX, rot }; (e.target as Element).setPointerCapture?.(e.pointerId)
+      }}
       onPointerUp={() => (drag.current = null)}
       onPointerMove={(e) => {
         if (drag.current) setRot(drag.current.rot + (e.clientX - drag.current.x) * 0.4)
@@ -89,7 +92,7 @@ export default function Stack3D({ summary, sliceIndex, onSlice, revealUpTo }: Pr
           )
         })}
       </div>
-      <div className="stack-hint">mova o mouse para subir e descer · arraste para girar</div>
+      <div className="stack-hint"><span className="on-mouse">mova o mouse para subir e descer · arraste para girar</span><span className="on-touch">toque numa altura para escolher a fatia · arraste para os lados para girar</span></div>
     </div>
   )
 }

@@ -530,3 +530,95 @@ a { color: inherit; text-decoration: none; }
 .verdict { margin: 14px 0 10px; padding: 10px 12px; border-radius: 10px; font-size: 13px; color: var(--text-primary);
   background: rgba(0, 168, 136, 0.1); border: 1px solid rgba(0, 168, 136, 0.35); }
 .verdict.warn { background: rgba(255, 122, 60, 0.1); border-color: rgba(255, 122, 60, 0.4); }
+
+/* ════════════════════ Celular (só telas estreitas ou de toque; o computador não muda) ════════════════════ */
+/* controles de toque do 3D: só aparecem em tela de toque */
+.joy {
+  position: absolute; left: 16px; bottom: 112px; width: 112px; height: 112px; border-radius: 50%; touch-action: none;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.05) 0 55%, rgba(255, 255, 255, 0.09) 56% 100%);
+  border: 1px solid rgba(255, 255, 255, 0.14); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  display: grid; place-items: center;
+}
+.joy::before {
+  content: ''; position: absolute; inset: 9px; border-radius: 50%;
+  background:
+    linear-gradient(rgba(255, 255, 255, 0.35), rgba(255, 255, 255, 0.35)) 50% 0 / 2px 7px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.35), rgba(255, 255, 255, 0.35)) 50% 100% / 2px 7px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.35), rgba(255, 255, 255, 0.35)) 0 50% / 7px 2px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.35), rgba(255, 255, 255, 0.35)) 100% 50% / 7px 2px no-repeat;
+}
+.joy-thumb {
+  width: 46px; height: 46px; border-radius: 50%; pointer-events: none;
+  background: rgba(255, 122, 60, 0.85); box-shadow: 0 0 0 4px rgba(255, 122, 60, 0.2), 0 4px 14px rgba(0, 0, 0, 0.5);
+}
+.lift { position: absolute; right: 16px; bottom: 116px; display: flex; flex-direction: column; gap: 10px; }
+.lift button {
+  width: 50px; height: 50px; border-radius: 14px; border: 1px solid rgba(255, 255, 255, 0.14); touch-action: none;
+  background: rgba(12, 15, 20, 0.7); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  color: var(--text-primary); font-size: 15px; -webkit-user-select: none; user-select: none;
+}
+.lift button:active { background: rgba(255, 122, 60, 0.35); }
+.voo.touch .voo-tag { width: 30px; height: 30px; margin: -15px 0 0 -15px; font-size: 12px; }
+
+@media (max-width: 760px) {
+  /* topo compacto: marca numa linha, telas e pacientes ocupando a largura */
+  .topbar { gap: 10px; margin-bottom: 14px; }
+  .brand { font-size: 20px; gap: 8px; }
+  .brand img { width: 22px; height: 22px; }
+  .modes, .patients { width: 100%; }
+  .modes a { flex: 1; justify-content: center; padding: 8px 6px; font-size: 12.5px; white-space: nowrap; }
+  .patients .chip { flex: 1; padding: 7px 4px; font-size: 12.5px; }
+
+  /* etapas: a coluna não pode ficar mais larga que a tela */
+  .focus-grid { grid-template-columns: minmax(0, 1fr); }
+
+  /* 3D ocupa a tela inteira do celular */
+  .voo-page { margin: 0 -10px; }
+  .voo { height: calc(100svh - 16px); min-height: 520px; border-radius: 14px; }
+  .voo.full { height: 100svh; }
+
+  .voo-title { left: 14px; right: 14px; top: 12px; }
+  .voo-title .kicker { font-size: 10px; }
+  .voo-title h1 { font-size: 28px; margin-top: 4px; }
+  .voo-title p { font-size: 11.5px; margin-top: 5px; line-height: 1.4; }
+  .voo.has-sel .voo-title p { display: none; }
+
+  .voo-hint { left: 14px; right: 14px; top: 92px; bottom: auto; font-size: 11px; line-height: 1.4; }
+  .voo.has-sel .voo-hint { top: 62px; }
+
+  /* bolsão escolhido: cartão pequeno no canto, com o mapa reduzido */
+  .voo-map { top: 96px; left: 10px; width: 168px; padding: 9px; border-radius: 12px; }
+  .voo-map .voo-panel-h.col { font-size: 13px; margin-bottom: 4px; padding-right: 26px; }
+  .voo-map .voo-panel-h.col span { font-size: 9.5px; }
+  .voo .voo-map .map3d { height: 104px !important; margin: 2px 0 4px; }
+  .voo-map .map-legend { margin-bottom: 4px; font-size: 10.5px; }
+  .voo-map .map-legend span { display: none; }
+  .voo-map .vbtn.see-slice { margin-top: 4px; padding: 6px 8px; font-size: 11px; }
+  .map-close { width: 30px; height: 30px; right: 5px; top: 5px; }
+
+  /* barra: quebra em linhas e cabe na largura */
+  .voo-bar {
+    left: 8px; right: 8px; bottom: 8px; transform: none; flex-wrap: wrap; justify-content: center;
+    white-space: normal; gap: 4px; padding: 5px; border-radius: 13px;
+  }
+  /* controles de toque logo acima da barra (duas linhas; três com a lanterna, dentro do bolsão) */
+  .voo .joy { bottom: 104px; width: 104px; height: 104px; }
+  .voo .lift { bottom: 108px; }
+  .voo.is-in .voo-bar .tour-btn { display: none; } /* dentro do bolsão: no lugar dele fica o Sair */
+  .voo.is-in .joy { bottom: 146px; }
+  .voo.is-in .lift { bottom: 150px; }
+  .voo-bar .vbtn { padding: 8px 10px; font-size: 12.5px; gap: 6px; }
+  .voo-bar .vbtn.toggle { padding: 7px 7px; font-size: 11.5px; gap: 5px; }
+  .voo-bar .vbtn.toggle .sw { width: 8px; height: 8px; }
+  .voo-bar .vbtn.icon { display: none; }
+  .voo-bar .lbl-x { display: none; }
+  .voo-bar .seg button { padding: 7px 10px; font-size: 12.5px; }
+  .voo-bar .lamp { order: 10; width: 100%; justify-content: center; border-left: 0; border-top: 1px solid rgba(255, 255, 255, 0.08); padding: 6px 4px 2px; }
+  .voo-bar .lamp input { flex: 1; max-width: 200px; }
+}
+.on-touch { display: none; }
+.slider.slice-touch { display: none; }
+.slider.slice-touch .sn-btn { width: 40px; height: 36px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--surface-2); color: var(--text-primary); font-size: 20px; line-height: 1; flex: none; }
+@media (pointer: coarse) { .slider.slice-touch { display: flex; align-items: center; gap: 10px; margin-top: 10px; } .slider.slice-touch input { flex: 1; } }
+@media (pointer: coarse) { .stack-wrap { touch-action: pan-y; } }
+@media (pointer: coarse) { .on-touch { display: inline; } .on-mouse { display: none; } }
