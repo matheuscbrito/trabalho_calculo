@@ -492,6 +492,9 @@ a { color: inherit; text-decoration: none; }
 .seg button.on { background: var(--series-ours); color: #fff; }
 .voo-bar .cut { display: inline-flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-secondary); }
 .voo-bar .cut input { width: 120px; accent-color: #9aa1aa; }
+.voo-bar .lamp { display: inline-flex; align-items: center; gap: 8px; padding: 0 8px 0 10px; font-size: 12px; color: var(--text-secondary); border-left: 1px solid rgba(255, 255, 255, 0.08); }
+.voo-bar .lamp input { width: 110px; accent-color: #ffd9a8; }
+.voo-bar .lamp b { font: 500 11px var(--mono); color: var(--text-primary); width: 34px; text-align: right; }
 
 .voo-hint { position: absolute; left: 22px; bottom: 74px; font-size: 11.5px; color: var(--text-tertiary); pointer-events: none; text-shadow: 0 1px 8px #000; }
 

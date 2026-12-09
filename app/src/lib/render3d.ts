@@ -38,6 +38,7 @@ export interface DrawOptions {
   inside: number // 0..1: quanto a câmera está dentro de um bolsão (suavizado no tempo)
   lens: number // 0..1: ótica do endoscópio (vinheta, distorção), cresce durante a entrada
   insideRange: number // alcance da lanterna dentro do bolsão (mm)
+  lamp?: number // intensidade da lanterna dentro do bolsão (1 = normal)
   only?: number // mapa: desenha só este bolsão, sozinho, sem o resto do pulmão
   box0?: V3 // mapa: caixa do bolsão (mm)
   box1?: V3
@@ -64,7 +65,7 @@ uniform vec2 uTan;
 uniform float uSel, uHover, uTime, uNear, uStep, uCutAxis, uCutPos;
 uniform vec2 uRes;
 uniform float uShowVes, uShowAir, uShowEmph;
-uniform float uInside, uInRange, uLens;
+uniform float uInside, uInRange, uLens, uLamp;
 uniform float uOnly;
 uniform vec3 uBox0, uBox1;
 in vec2 vUv;
@@ -236,7 +237,7 @@ vec3 wetWall(vec3 p, vec3 n, vec3 rd) {
   vec3 L = Ld / d, V = -rd;
   float att = 1.0 / (1.0 + (d / uInRange) * (d / uInRange));
   float cone = mix(0.16, 1.0, smoothstep(0.40, 0.93, dot(-L, uF)));
-  float lit = att * cone * shadowTo(p + n * 0.5, lp);
+  float lit = att * cone * shadowTo(p + n * 0.5, lp) * uLamp;
   float ao = cavityAO(p, n);
 
   float nl = dot(nb, L);
@@ -425,7 +426,7 @@ void main() {
       float dn = den(p);
       float al = smoothstep(0.055, 0.11, dn) * mix(0.06, 0.1, uInside) * st;
       float lt = 1.0 / (1.0 + (t / uInRange) * (t / uInRange));
-      vec3 sc = mix(WALL * 0.35, PLEURA * 0.8 * lt, uInside);
+      vec3 sc = mix(WALL * 0.35, PLEURA * 0.8 * lt * uLamp, uInside);
       col += (1.0 - a) * sc * al; a += (1.0 - a) * al;
     }
 
@@ -530,7 +531,7 @@ export class LungRenderer {
     gl.linkProgram(p)
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? 'erro no programa')
     this.prog = p
-    for (const n of ['uVol', 'uId', 'uDen', 'uSize', 'uVox', 'uCam', 'uF', 'uR', 'uU', 'uTan', 'uSel', 'uHover', 'uTime', 'uNear', 'uStep', 'uCutAxis', 'uCutPos', 'uRes', 'uShowVes', 'uShowAir', 'uShowEmph', 'uInside', 'uInRange', 'uLens', 'uOnly', 'uBox0', 'uBox1'])
+    for (const n of ['uVol', 'uId', 'uDen', 'uSize', 'uVox', 'uCam', 'uF', 'uR', 'uU', 'uTan', 'uSel', 'uHover', 'uTime', 'uNear', 'uStep', 'uCutAxis', 'uCutPos', 'uRes', 'uShowVes', 'uShowAir', 'uShowEmph', 'uInside', 'uInRange', 'uLens', 'uLamp', 'uOnly', 'uBox0', 'uBox1'])
       this.loc[n] = gl.getUniformLocation(p, n)
     this.vao = gl.createVertexArray()!
   }
@@ -608,6 +609,7 @@ export class LungRenderer {
     gl.uniform3fv(L.uBox0, o.box0 ?? [0, 0, 0])
     gl.uniform3fv(L.uBox1, o.box1 ?? this.size)
     gl.uniform1f(L.uInRange, o.insideRange)
+    gl.uniform1f(L.uLamp, o.lamp ?? 1)
     gl.bindVertexArray(this.vao)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
   }

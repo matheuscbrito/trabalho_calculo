@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { add, flightAt, makeFlight, mul, norm, sub, len, type Flight, type FlightState } from '../lib/flight'
+import { add, dot, flightAt, makeFlight, mul, norm, sub, len, type Flight, type FlightState } from '../lib/flight'
 import { cameraBasis, LungRenderer, project, type Camera } from '../lib/render3d'
 import { fmt, VOO } from '../lib/ui'
 import { sdOf, type Cluster, type V3, type Volume3D } from '../lib/volume3d'
@@ -40,6 +40,18 @@ function fieldAt(d: Volume3D, p: V3, k: number) {
     s += w * d.tex[((z * d.ny + y) * d.nx + x) * 4 + k]
   }
   return sdOf(s)
+}
+
+/** Direção em que o campo k cresce em p (para dentro do bolsão), por diferenças centrais. */
+function fieldNormal(d: Volume3D, p: V3, k: number): V3 {
+  const h = 0.6
+  const g: V3 = [
+    fieldAt(d, [p[0] + h, p[1], p[2]], k) - fieldAt(d, [p[0] - h, p[1], p[2]], k),
+    fieldAt(d, [p[0], p[1] + h, p[2]], k) - fieldAt(d, [p[0], p[1] - h, p[2]], k),
+    fieldAt(d, [p[0], p[1], p[2] + h], k) - fieldAt(d, [p[0], p[1], p[2] - h], k),
+  ]
+  const n = len(g)
+  return n > 1e-6 ? mul(g, 1 / n) : [0, 0, 0]
 }
 
 /** Número do bolsão em p (procura num cubinho em volta, porque a parede suavizada passa um pouco da máscara). */
@@ -97,6 +109,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
   const [show, setShow] = useState({ vessels: true, airways: true, emph: true })
   const [cut, setCut] = useState<{ axis: CutAxis; index: number } | null>(null) // plano de corte ou null
   const [full, setFull] = useState(false)
+  const [lamp, setLamp] = useState(1) // intensidade da lanterna dentro do bolsão
 
   // Estado que muda a cada quadro fica em ref (não re-renderiza o React 60 vezes por segundo)
   const S = useRef({
@@ -134,6 +147,9 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     inK: 0, // 0..1, suavizado: quanto a câmera está dentro de um bolsão
     inId: 0,
     inRange: 15,
+    lock: 0, // bolsão que segura a câmera: andando, a parede não deixa sair (só o botão Sair)
+    lockMargin: 1.5, // quanto a câmera fica longe da parede (mm)
+    lamp: 1, // intensidade da lanterna (1 = normal)
     fov: FOV,
     lookAround: [] as boolean[], // paradas dentro de um bolsão: a câmera olha em volta
     lensLegs: [] as Lens[], // trechos que entram num bolsão ou saem dele: a ótica abre ou fecha no fim/começo
@@ -174,6 +190,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
   }, [data])
 
   useEffect(() => { S.current.show = show }, [show])
+  useEffect(() => { S.current.lamp = lamp }, [lamp])
   useEffect(() => {
     const s = S.current
     if (!cut || !data) { s.cutAxis = 0; return }
@@ -192,6 +209,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
     s.lookAround = lookAround
     s.lensLegs = lens
     s.ft = 0
+    s.lock = 0 // voo (entrar, sair, tour) passa pela parede
     s.mode = 'flight'
     s.after = after
     s.tour = tour
@@ -455,6 +473,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
         s.keys.add(k)
       }
       if (k === 'shift') s.keys.add('shift')
+      if (s.inK > 0.5 && (k === '-' || k === '=' || k === '+')) setLamp((l) => Math.max(0.3, Math.min(3, +(l + (k === '-' ? -0.2 : 0.2)).toFixed(2))))
     }
     const ku = (e: KeyboardEvent) => { s.keys.delete(e.key.toLowerCase()) }
     const blur = () => s.keys.clear()
@@ -552,29 +571,56 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
         const r = (k.has('d') || k.has('arrowright') ? 1 : 0) - (k.has('a') || k.has('arrowleft') ? 1 : 0)
         const z = (k.has('e') ? 1 : 0) - (k.has('q') ? 1 : 0)
         const { r: right } = cameraBasis(s.fwd)
-        const v = (k.has('shift') ? 3 : 1) * (s.inK > 0.5 ? 12 : 45) // dentro do bolsão, devagar
+        const v = (k.has('shift') ? 3 : 1) * (s.inK > 0.5 ? 14 : 45) // dentro do bolsão, devagar
         const want = add(add(mul(s.fwd, f * v), mul(right, r * v)), [0, 0, z * v])
-        // inércia: a velocidade chega na desejada em ~0,15 s, e a câmera não dá tranco ao começar ou parar
-        s.vel = [damp(s.vel[0], want[0], 9, dt), damp(s.vel[1], want[1], 9, dt), damp(s.vel[2], want[2], 9, dt)]
+        // inércia: a velocidade chega na desejada em ~0,15 s (dentro do bolsão, ~0,25 s: desliza como
+        // se flutuasse), e a câmera não dá tranco ao começar ou parar
+        const kv = s.lock ? 5.5 : 9
+        s.vel = [damp(s.vel[0], want[0], kv, dt), damp(s.vel[1], want[1], kv, dt), damp(s.vel[2], want[2], kv, dt)]
         const m = s.push * (1 - Math.exp(-10 * dt))
         s.push -= m
-        s.pos = add(s.pos, add(mul(s.vel, dt), mul(s.fwd, m)))
+        const prev = s.pos
+        let np = add(s.pos, add(mul(s.vel, dt), mul(s.fwd, m)))
+        if (s.lock) {
+          // Física dentro do bolsão: a parede é a superfície d = 0 do campo de distância. Perto dela
+          // a câmera é empurrada de volta pela normal (∇d) como por uma mola, a parte da velocidade
+          // que vai contra a parede some (com um quiquinho) e o resto continua: ela escorrega rente.
+          if (fieldAt(data, np, 2) > 0) { const o = idNear(data, np); if (o && o !== s.lock) np = prev } // bolsão vizinho encostado: não passa
+          const M = s.lockMargin
+          for (let it = 0; it < 2; it++) {
+            const e = fieldAt(data, np, 2)
+            if (e >= M) break
+            const n = fieldNormal(data, np, 2)
+            const vn = dot(s.vel, n)
+            if (vn < 0) s.vel = sub(s.vel, mul(n, vn * 1.25))
+            if (s.push * dot(s.fwd, n) < 0) s.push = 0
+            const hard = e < M * 0.35 // encostou: corrige de uma vez; na faixa de folga, devagar
+            np = add(np, mul(n, (M - e) * (hard ? 1 : 1 - Math.exp(-16 * dt))))
+          }
+        }
+        s.pos = np
         if (f || r || z || Math.abs(m) > 0.01) s.lastInput = now
       }
       s.cutPos = damp(s.cutPos, s.cutTarget, 12, dt)
 
       // Dentro de um bolsão? O campo dos bolsões na posição da câmera passa do nível da parede.
       const e = fieldAt(data, s.pos, 2)
-      const inTarget = Math.max(0, Math.min(1, e / 1.2))
+      const inTarget = s.lock ? 1 : Math.max(0, Math.min(1, e / 1.2))
       s.inK += (inTarget - s.inK) * Math.min(1, dt * 4) // a textura troca em ~0,4 s depois de atravessar a parede
       if (s.inK < 0.002) s.inK = 0
-      const id = inTarget > 0 ? idNear(data, s.pos) : 0
+      const id = s.lock ? s.lock : inTarget > 0 ? idNear(data, s.pos) : 0
       if (id && id !== s.inId) {
         s.inId = id
         const cl = data.clusters.find((c) => c.id === id)
         s.inRange = cl ? Math.max(6, Math.min(28, cl.r * 0.9)) : 12
         if (s.sel !== id) { s.sel = id; setSel(id) }
       } else if (!inTarget && s.inK < 0.5) s.inId = 0
+      // andando, entrou de vez num bolsão: a parede passa a segurar a câmera até clicar em Sair
+      if (s.mode === 'free' && !s.lock && s.inId && s.inK > 0.5 && e > 0) {
+        const cl = data.clusters.find((c) => c.id === s.inId)
+        s.lock = s.inId
+        s.lockMargin = cl ? Math.max(0.8, Math.min(2.5, cl.r * 0.25)) : 1.5
+      }
       // ótica: abre só no fim do trecho de entrada (o ângulo não muda enquanto a câmera ainda anda longe)
       // e fecha no começo do trecho de saída; fora do voo segue a posição
       const sm = (x: number) => { const c = Math.max(0, Math.min(1, x)); return c * c * (3 - 2 * c) }
@@ -590,7 +636,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
         sel: s.sel, hover: s.hover, time: now / 1000, near: s.inK > 0 ? 0.4 : s.mode === 'orbit' ? 1 : 2.5, step: 0.6,
         cutAxis: s.cutAxis, cutPos: s.cutPos,
         showVessels: s.show.vessels, showAirways: s.show.airways, showEmph: s.show.emph,
-        inside: s.inK, lens: s.lens, insideRange: s.inRange,
+        inside: s.inK, lens: s.lens, insideRange: s.inRange * Math.sqrt(s.lamp), lamp: s.lamp,
       }
       // Parado: um quadro em resolução cheia, e nada mais até algo mudar. Em movimento: resolução
       // automática, medindo quanto a placa de vídeo leva de verdade a cada 30 quadros.
@@ -598,7 +644,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
       // mouse ou ligar uma camada redesenha na resolução em que já está, sem a imagem piscar.
       const moveKey = [cam.pos, cam.fwd].flat().map((v) => v.toFixed(3)).join() +
         `|${cam.fovY.toFixed(4)}|${s.cutAxis}|${s.cutPos.toFixed(2)}|${s.inK.toFixed(3)}|${s.lens.toFixed(3)}`
-      const lookKey = `${s.sel}|${s.hover}|${s.show.vessels}${s.show.airways}${s.show.emph}`
+      const lookKey = `${s.sel}|${s.hover}|${s.show.vessels}${s.show.airways}${s.show.emph}|${s.lamp.toFixed(2)}`
       const key = moveKey + '#' + lookKey
       const moved = moveKey !== s.lastKey.split('#')[0]
       if (moved) {
@@ -725,6 +771,15 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
               {hud.inside > 0 && <button className="vbtn" onClick={exitBulla}>↩  Sair do bolsão</button>}
             </>
           )}
+          {hud.inside > 0 && (
+            <label className="lamp" title="Intensidade da lanterna (teclas − e +)">
+              <span>Lanterna</span>
+              <input type="range" min={0.3} max={3} step={0.05} value={lamp}
+                onChange={(e) => setLamp(+e.target.value)}
+                onPointerUp={(e) => e.currentTarget.blur()} />
+              <b>{Math.round(lamp * 100)}%</b>
+            </label>
+          )}
           <div className="seg">
             <button className={hud.mode === 'orbit' ? 'on' : ''} onClick={() => setMode('orbit')}>Por fora</button>
             <button className={hud.mode === 'free' ? 'on' : ''} onClick={() => setMode('free')}>Por dentro</button>
@@ -749,7 +804,7 @@ export default function Lung3D({ data, loading, onOpenSlice }: {
         <div className="voo-hint">
           {hud.mode === 'orbit' && (sel ? 'clique no vazio ou Esc para soltar o bolsão · arraste para girar · roda para aproximar' : 'arraste para girar · roda para aproximar · clique num bolsão para ir até ele · W A S D para entrar')}
           {hud.mode === 'free' && (hud.inside
-            ? `dentro do bolsão ${hud.inside} · arraste para olhar em volta · W A S D anda devagar · Q E desce e sobe`
+            ? `dentro do bolsão ${hud.inside} · arraste para olhar em volta · W A S D anda · Q E desce e sobe · a parede segura a câmera: para sair, “Sair do bolsão” · − + lanterna`
             : 'arraste para olhar · W A S D anda · Q E desce e sobe · Shift acelera · clique num bolsão para entrar nele')}
           {hud.mode === 'flight' && 'espaço pausa · Esc ou W A S D assume o controle'}
         </div>
